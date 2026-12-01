@@ -322,7 +322,7 @@ class Terminal(App):
         if decision:
             i = event.option_index
             value = decision.choices[i] if i < len(decision.choices) else None
-            self.settle_decision(value if decision.freeform or i == 0 else None)
+            self.settle_decision(value if decision.freeform or decision.choose_any or i == 0 else None)
 
     @on(Input.Submitted, "#decision-answer")
     def type_decision(self, event):

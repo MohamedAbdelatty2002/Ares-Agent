@@ -27,6 +27,7 @@ from .learning import Learning
 from .local_answers import cheap_reply as local_reply
 from .local_router import LocalUsageModel
 from .npm_artifacts import NpmArtifactError, generate_lock, lock_request
+from .plugins import active_for as active_plugins_for
 from .providers import ProviderCapacityError, ProviderError, Transport, Usage
 from .routing import assess, estimate_cost, ranked
 from .security import WorkspaceIssue, clean, digest, path_for
@@ -34,7 +35,7 @@ from .strategy import web_workflow
 from .token_config import apply_routing, load_token_policy, save_project_stats
 from .token_metrics import estimate_tokens, payload_parts, usage_summary, workspace_usage
 from .toolbox import TOOL_CAPTURE_LIMIT, TOOLS, Toolbox
-from .verification import parse_changes, sandbox
+from .verification import PLUGIN_CHECKS, parse_changes, sandbox
 
 BASE = (
     "Ares development assistant. Follow original_request and user revisions. "
@@ -344,6 +345,8 @@ class Engine:
         self.decision_time_left = 0.0
         self.resuming = False
         self.token_policy = None
+        self.active_plugins = ()
+        self.plugin_brief = ""
 
     async def ask_user(self, decision):
         if not self.decide:
@@ -422,7 +425,7 @@ class Engine:
         runner = asyncio.current_task()
         watcher = None
         try:
-            s, root, _ = self.store.get(pid)
+            s, root, prompt = self.store.get(pid)
             self.token_policy = load_token_policy(root)
             self.resuming = s["elapsed"] > 0 or any(
                 t["state"] == "complete" for t in s["tasks"].values()
@@ -433,6 +436,14 @@ class Engine:
                 return
             if s["journal"]:
                 raise ValueError("Recover the pending file operation first")
+            self.plugin_brief = "\n".join([prompt, *(r["text"] for r in s["revisions"][-2:])])
+            self.active_plugins = await asyncio.to_thread(
+                active_plugins_for, self.store, s["category"], self.plugin_brief
+            )
+            for pack in self.active_plugins:
+                await self.emit(
+                    pid, Kind.PLUGIN, "PLUGINS", f"{pack.entry.title} is active for this run."
+                )
 
             def recover(state):
                 state.update(phase="running", stop=False, holds=[], error="")
@@ -839,6 +850,14 @@ class Engine:
             elif role == "VERIFIER":
                 await self.emit(pid, Kind.TOOL, role, "verify staged change set")
                 ok, evidence = await asyncio.to_thread(parse_changes, s["changes"])
+                if ok:
+                    checks = dict.fromkeys(check for pack in self.active_plugins for check in pack.checks)
+                    for check in checks:
+                        passed, plugin_evidence = await asyncio.to_thread(
+                            PLUGIN_CHECKS[check], s["changes"]
+                        )
+                        ok = ok and passed
+                        evidence.extend(plugin_evidence)
                 python_checks = not s.get("npm_locks") or any(
                     p.endswith(".py") for p in s["changes"]
                 )
@@ -1452,6 +1471,11 @@ class Engine:
                 ),
             }
         system = BASE + " " + DIRECTIVES[effective]
+        preferred_paths = set()
+        for pack in self.active_plugins:
+            if note := pack.guidance(s["tasks"][role], effective, self.plugin_brief):
+                system += note
+                preferred_paths.update(pack.context_files)
         if effective != "ASSISTANT":
             system += " Treat failure_notes as workspace history."
         if effective == "ARCHITECT":
@@ -1667,6 +1691,7 @@ class Engine:
                 policy=policy if policy.configured else None,
                 retain=lambda body: self.store.save_tool_result(pid, body),
                 cache=cache,
+                preferred_paths=preferred_paths,
             )
             if dynamic:
                 context = compact_json({**json.loads(context), **dynamic})

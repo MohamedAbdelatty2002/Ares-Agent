@@ -15,6 +15,8 @@ from uuid import uuid4
 from filelock import FileLock, Timeout
 
 from .learning import SCHEMA, brief
+from .plugins import SCHEMA as PLUGIN_SCHEMA
+from .plugins import migrate as migrate_plugins
 from .security import PRIVATE_DIRECTORIES, clean, digest
 from .settings import DEFAULT_RUN_SECONDS
 from .worklog import (
@@ -94,6 +96,8 @@ class Store:
             CREATE TRIGGER IF NOT EXISTS retain_worklog BEFORE DELETE ON worklog BEGIN SELECT RAISE(ABORT,'immutable worklog'); END;
             """)
             conn.executescript(SCHEMA)
+            conn.executescript(PLUGIN_SCHEMA)
+            migrate_plugins(conn)
 
     @contextmanager
     def connect(self):

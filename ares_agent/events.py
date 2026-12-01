@@ -21,6 +21,7 @@ class Kind(StrEnum):
     CHECKPOINT = "checkpoint.saved"
     BUDGET = "budget.updated"
     REVIEW = "review.completed"
+    PLUGIN = "plugin.active"
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class Decision:
     text: str
     choices: tuple[str, ...] = ()
     freeform: bool = False
+    choose_any: bool = False
 
 
 class Bus:

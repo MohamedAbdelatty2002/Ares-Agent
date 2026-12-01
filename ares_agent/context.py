@@ -270,6 +270,7 @@ class ContextBroker:
         policy=None,
         retain=None,
         cache=None,
+        preferred_paths=(),
     ):
         t = state["tasks"][role]
         query = " ".join(
@@ -525,7 +526,9 @@ class ContextBroker:
             fixed["available_sources"] = names
         candidates = [
             p
-            for p in dict.fromkeys([*t.get("paths", []), *relevant])
+            for p in dict.fromkeys(
+                [*t.get("paths", []), *(n for n in files if n.casefold() in preferred_paths), *relevant]
+            )
             if p in files
             and p not in explicit
             and p not in state["changes"]

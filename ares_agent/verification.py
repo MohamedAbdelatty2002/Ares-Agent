@@ -9,12 +9,64 @@ import shutil
 import subprocess
 import tempfile
 import tomllib
+from collections import Counter
+from html.parser import HTMLParser
 from pathlib import Path
 from uuid import uuid4
 from xml.etree import ElementTree
 
 from .context import inventory
 from .security import clean, read_text
+
+
+class _PageChecks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.findings = []
+        self.document_line = None
+        self.viewport = False
+
+    def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        line, _ = self.getpos()
+        if tag == "img" and attributes.get("alt") is None:
+            self.findings.append((line, "Image needs alt text or alt=\"\" if decorative"))
+        if tag == "html":
+            self.document_line = line
+            if not (attributes.get("lang") or "").strip():
+                self.findings.append((line, "HTML document needs a lang attribute"))
+        if tag == "meta" and (attributes.get("name") or "").casefold() == "viewport":
+            self.viewport = bool((attributes.get("content") or "").strip()) or self.viewport
+
+    @classmethod
+    def parse(cls, body):
+        page = cls()
+        page.feed(body)
+        page.close()
+        if page.document_line and not page.viewport:
+            page.findings.append((page.document_line, "HTML document needs a viewport meta tag"))
+        return page.findings
+
+
+def check_design_html(changes):
+    """Check new HTML defects without requiring repairs to existing markup."""
+    findings, checked = [], 0
+    for path, change in changes.items():
+        if not path.lower().endswith((".html", ".htm")) or change["after"] is None:
+            continue
+        checked += 1
+        existing = Counter(message for _, message in _PageChecks.parse(change["before"] or ""))
+        for line, message in _PageChecks.parse(change["after"]):
+            if existing[message]:
+                existing[message] -= 1
+            else:
+                findings.append(f"{path}:{line} {message}.")
+    if findings:
+        return False, findings[:12]
+    return True, [f"Design Studio HTML checks passed for {checked} staged file(s)."] if checked else []
+
+
+PLUGIN_CHECKS = {"html-accessibility": check_design_html}
 
 
 def check_python_imports(trees):

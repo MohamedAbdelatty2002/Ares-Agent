@@ -19,7 +19,7 @@ mcp = ["mcp>=1.12,<2"]
 ares = "ares_agent.__main__:main"
 
 [tool.setuptools.package-data]
-ares_agent = ["*.tcss", "*.toml", "helmet.txt"]
+ares_agent = ["*.tcss", "*.toml", "helmet.txt", "plugin_packs/*.json"]
 
 [tool.setuptools.packages.find]
 include = ["ares_agent*"]

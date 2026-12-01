@@ -16,6 +16,7 @@ COMMANDS = [
         ("/status", "Project phase, blockers and usage"),
         ("/project", "Create and enter a new workspace folder", "<name>"),
         ("/models", "Choose a model or refresh a provider", "[refresh provider]"),
+        ("/plugins", "Browse or manage installed prompt plugins", "[list | install | show | enable | disable | source] [name]"),
         (
             "/concise",
             "Set response style for current and future projects",

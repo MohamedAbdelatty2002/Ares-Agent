@@ -61,6 +61,12 @@ ares --workspace /path/to/workspace
 
 Choose an existing parent directory with `--workspace`, then use `/project notes-app` to create a project folder there. Type your build request and press Enter. Use **F3** to inspect the changes and **F4** to see the assigned agents. Ares saves checkpoints as it works, and **F2** reopens saved sessions. Verified new files can be written automatically. In the default review mode, overwrites and deletions require approval in the terminal.
 
+## Design Studio
+
+Open the inline catalog with `/plugins` or install the bundled frontend plugin with `/plugins install design-studio`. Design Studio works offline and adds role-specific design guidance and HTML checks to frontend missions in both Auto and single-model mode.
+
+Use `/plugins list` to check status, `/plugins source design-studio` to inspect the native pack, and `/plugins disable design-studio` or `/plugins enable design-studio` to toggle it. Ares also supports first-party packs pinned by commit and SHA-256.
+
 ## Commands
 
 | Command | What it does |

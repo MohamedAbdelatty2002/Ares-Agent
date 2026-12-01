@@ -1,0 +1,34 @@
+{
+  "format": 1,
+  "name": "design-studio",
+  "version": 2,
+  "categories": ["development", "review"],
+  "signals": [
+    "frontend", "front-end", "front end", "frontends", "ui", "ux", "web app", "web design", "web page",
+    "webpage", "website", "landing page", "portfolio site", "portfolio page", "product page", "storefront",
+    "dashboard", "admin panel", "typography", "html", "css", "visual design", "responsive layout", "design studio"
+  ],
+  "conflicts": ["api", "database", "schema", "backend", "back-end", "server", "lockfile", "dependencies"],
+  "overrides": [
+    "ui", "ux", "frontend", "front-end", "front end", "design", "restyle", "polish", "layout", "responsive",
+    "redesign", "css", "html", "typography", "page", "accessible", "accessibility"
+  ],
+  "suffixes": [".html", ".htm", ".css", ".scss", ".sass", ".less", ".jsx", ".tsx", ".vue", ".svelte", ".astro"],
+  "directories": ["components", "pages", "views", "ui"],
+  "filenames": ["app.js", "main.js", "site.js"],
+  "context_files": ["design.md", "prd.md"],
+  "role_notes": {
+    "ARCHITECT": "Decide what the visitor should understand and do on the first screen. In the shared contract, record one visual direction, a type scale, spacing rhythm, semantic colors, layout changes at narrow widths and one signature detail. Start from project design files and the current component system.",
+    "SPECIALIST": "Identify where long copy, touch input, keyboard use, zoom or a slow connection could weaken this direction. Suggest a small fix for each meaningful risk.",
+    "BUILDER": "Shape the layout around the user's main action. Use a clear headline-to-body type hierarchy, intentional whitespace and a distinct focal point. Reuse project components and semantic tokens. Choose imagery that tells the product story. Cover narrow screens, keyboard focus and empty, loading or error states when applicable. Reserve motion for feedback or orientation and respect reduced-motion settings. Keep copy specific and trim ornamental UI.",
+    "REPAIR": "Resolve the reported defect while preserving the visual direction. Keep keyboard access, responsive layout and reduced-motion behavior working.",
+    "REVIEWER": "Check the primary action, hierarchy, mobile overflow, readable contrast, controls and important states. Compare screenshot evidence at narrow and wide widths when available. Report specific, reproducible issues and distinguish static inspection from browser checks."
+  },
+  "variants": [
+    [["dashboard", "admin panel", "data table"], "Group related measures so users can scan, compare and act quickly."],
+    [["portfolio", "case study", "creative studio"], "Lead with the work and let images and type organize short project stories."],
+    [["cafe", "café", "bakery", "restaurant", "hotel"], "Use place-specific imagery and put hours, location and booking where visitors need them."],
+    [["storefront", "e-commerce", "ecommerce", "product page"], "Give product imagery room and keep price, variants and purchase controls together."]
+  ],
+  "checks": ["html-accessibility"]
+}

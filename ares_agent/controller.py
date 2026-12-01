@@ -30,6 +30,11 @@ from .learning import RULES, Learning
 from .local_answers import cheap_reply as local_reply
 from .local_router import LocalUsageModel
 from .memory import continue_mission, local_status, mission_status, project_context
+from .plugins import CATALOG, installed_source
+from .plugins import install as install_plugin
+from .plugins import lookup as lookup_plugin
+from .plugins import set_enabled as set_plugin_enabled
+from .plugins import status as plugin_status
 from .providers import ProviderError, Transport
 from .routing import assess, plan
 from .security import clean
@@ -280,7 +285,7 @@ class Controller:
                     if added:
                         self.app.present_changes(added)
                     self.visible_changes = dict(changes)
-                elif ev.kind in {Kind.ESCALATE, Kind.RESULT}:
+                elif ev.kind in {Kind.ESCALATE, Kind.RESULT, Kind.PLUGIN}:
                     if ev.kind != Kind.RESULT or ev.role != "VERIFIER":
                         self.app.write(ev.text, ev.role)
             await task
@@ -642,6 +647,79 @@ class Controller:
         if arg:
             return self.select_base_model(arg)
         self.app.open_models()
+
+    async def cmd_plugins(self, arg):
+        action, _, name = arg.partition(" ")
+        if action == "list":
+            return "\n".join(
+                f"{p.name}  ·  {plugin_status(self.store, p)}  ·  {p.description}"
+                for p in CATALOG.values()
+            )
+        if not action:
+            if (self.approval_task and not self.approval_task.done()) or self.decision_lock.locked():
+                raise ValueError("Finish the current terminal choice first")
+            self.approval_task = asyncio.create_task(self.choose_plugin())
+            return None
+        if action == "source":
+            plugin_name, _, legacy_number = name.strip().partition(" ")
+            if not plugin_name or legacy_number not in {"", "1"}:
+                raise ValueError("Use /plugins source <name>")
+            plugin = lookup_plugin(plugin_name)
+            source = await asyncio.to_thread(installed_source, self.store, plugin)
+            self.app.inspect_text(plugin.filename, clean(source), "json")
+            return None
+        if action not in {"show", "install", "enable", "disable"} or not name.strip():
+            raise ValueError("Use /plugins list, /plugins show <name>, or /help plugins")
+        plugin = lookup_plugin(name.strip())
+        if action == "show":
+            return self.plugin_details(plugin)
+        if self.tool_run and not self.tool_run.done():
+            raise ValueError("Wait for the current terminal operation")
+        if action == "install":
+            self.tool_permission = "read"
+            self.tool_run = asyncio.create_task(self.install_plugin(plugin))
+            action = "Downloading" if plugin.revision else "Loading"
+            return f"{action} {plugin.title} v{plugin.version}…"
+        await asyncio.to_thread(set_plugin_enabled, self.store, plugin, action == "enable")
+        return f"{plugin.title} {action}d for future runs."
+
+    def plugin_details(self, plugin):
+        state = plugin_status(self.store, plugin)
+        return "\n".join(
+            [
+                f"{plugin.title}  ·  {plugin.name}  ·  v{plugin.version}  ·  {state}",
+                plugin.description,
+                plugin.source,
+            ]
+        )
+
+    async def choose_plugin(self):
+        options = {}
+        for plugin in CATALOG.values():
+            state = plugin_status(self.store, plugin)
+            action = {"enabled": "disable", "disabled": "enable"}.get(state, "install")
+            options[f"{action.title()} {plugin.title}"] = f"{action} {plugin.name}"
+        decision = Decision(
+            "Plugins", await self.cmd_plugins("list"), (*options, "Close"), choose_any=True
+        )
+        selected = await self.decide(decision)
+        if selected in options:
+            try:
+                output = await self.cmd_plugins(options[selected])
+                self.app.write(output, "/plugins")
+            except (OSError, ValueError) as exc:
+                self.app.write(clean(str(exc)), "/plugins")
+
+    async def install_plugin(self, plugin):
+        try:
+            await install_plugin(self.store, plugin)
+            self.app.write(
+                f"Installed {plugin.title} v{plugin.version} · enabled for matching runs.\n"
+                f"/plugins show {plugin.name} opens the source details.",
+                "/plugins",
+            )
+        except (OSError, ValueError) as exc:
+            self.app.write(clean(str(exc)), "/plugins")
 
     async def refresh_catalog(self, provider):
         try:
