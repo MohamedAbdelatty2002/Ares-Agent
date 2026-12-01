@@ -1,0 +1,211 @@
+"""Deterministic local parsing and optional resource-limited container tests."""
+
+import ast
+import asyncio
+import json
+import os
+import re
+import shutil
+import subprocess
+import tempfile
+import tomllib
+from pathlib import Path
+from uuid import uuid4
+from xml.etree import ElementTree
+
+from .context import inventory
+from .security import clean, read_text
+
+
+def check_python_imports(trees):
+    """Check explicit imports between staged modules with statically enumerable exports."""
+    modules = {
+        path[:-3].replace("/", "."): tree
+        for path, tree in trees.items()
+        if not path.endswith("/__init__.py")
+    }
+    exports = {}
+    for module, tree in modules.items():
+        names = set()
+        for node in tree.body:
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+                names.add(node.name)
+            elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+                names.update(
+                    n.id
+                    for n in ast.walk(node)
+                    if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)
+                )
+            elif isinstance(node, (ast.Import, ast.ImportFrom)):
+                names.update(alias.asname or alias.name.split(".")[0] for alias in node.names)
+            elif not (isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant)):
+                break
+        else:
+            if "*" not in names and "__getattr__" not in names:
+                exports[module] = names
+    findings = []
+    checked = 0
+    for path, tree in trees.items():
+        package = path.split("/")[:-1]
+        for node in tree.body:
+            if not isinstance(node, ast.ImportFrom) or node.level > len(package):
+                continue
+            parts = package[: len(package) - node.level + 1] if node.level else []
+            module = ".".join([*parts, *([node.module] if node.module else [])])
+            if module not in exports:
+                continue
+            for alias in node.names:
+                if alias.name == "*" or alias.name.startswith("__"):
+                    continue
+                checked += 1
+                if alias.name not in exports[module] and f"{module}.{alias.name}" not in modules:
+                    findings.append(
+                        f"{path}:{node.lineno} imports {alias.name} from {module}, which does not define it"
+                    )
+    return findings, checked
+
+
+def parse_changes(changes):
+    evidence = []
+    trees = {}
+    for path, change in changes.items():
+        body = change["after"]
+        if body is None:
+            evidence.append(f"Staged removal of {path}")
+            continue
+        try:
+            if path.endswith(".py"):
+                compile(body, path, "exec", dont_inherit=True)
+                trees[path] = ast.parse(body, path)
+            elif path.endswith((".json", ".webmanifest")):
+                json.loads(body)
+            elif path.endswith(".svg"):
+                if ElementTree.fromstring(body).tag not in {
+                    "svg",
+                    "{http://www.w3.org/2000/svg}svg",
+                }:
+                    raise ValueError("Expected an SVG root element")
+            elif path.endswith((".mjs", ".cjs")):
+                node = shutil.which("node")
+                if not node:
+                    evidence.append(f"Skipped syntax check for {path}: Node.js unavailable")
+                    continue
+                kind = "module" if path.endswith(".mjs") else "commonjs"
+                check = subprocess.run(
+                    [node, "--check", f"--input-type={kind}"],
+                    input=body.encode(),
+                    capture_output=True,
+                    timeout=8,
+                    cwd=Path(node).resolve().parent,
+                    env={
+                        k: v
+                        for k, v in os.environ.items()
+                        if k.upper() in {"SYSTEMROOT", "WINDIR", "TEMP", "TMP", "LANG"}
+                    },
+                )
+                if check.returncode:
+                    raise ValueError(check.stderr.decode(errors="replace")[:1000])
+            elif path.endswith(".toml"):
+                tomllib.loads(body)
+            else:
+                continue
+        except (
+            SyntaxError,
+            ValueError,
+            ElementTree.ParseError,
+            OSError,
+            subprocess.TimeoutExpired,
+        ) as exc:
+            return False, [clean(f"{path}: {exc}")[:1200]]
+        evidence.append(f"Parsed {path}")
+    findings, checked = check_python_imports(trees)
+    if findings:
+        return False, findings
+    if checked:
+        evidence.append(f"Checked {checked} explicit imports between staged Python modules")
+    return True, evidence or ["No supported syntax checks for this change set."]
+
+
+async def process(args, cwd, timeout=30, env=None, limit=16000):
+    proc = await asyncio.create_subprocess_exec(
+        *args,
+        cwd=cwd,
+        env=env,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    result = bytearray()
+    try:
+        async with asyncio.timeout(timeout):
+            while chunk := await proc.stdout.read(8192):
+                result.extend(chunk)
+                if len(result) > limit:
+                    del result[:-limit]
+            await proc.wait()
+    finally:
+        if proc.returncode is None:
+            proc.kill()
+            await proc.wait()
+    return proc.returncode, clean(result.decode(errors="replace"))
+
+
+async def sandbox(root, changes, image, argv):
+    if not re.fullmatch(r"[\w./:-]+(?:@sha256:[0-9a-f]{64})?", image):
+        raise ValueError("Configure a preinstalled Docker image for sandboxed tests")
+    docker = shutil.which("docker")
+    if not docker:
+        raise ValueError("Docker is unavailable")
+    name = "ares-" + uuid4().hex
+    with tempfile.TemporaryDirectory() as temp:
+        staged = Path(temp)
+        budget = 12_000_000
+        for path in inventory(root):
+            try:
+                body, _ = read_text(root, path)
+            except (OSError, ValueError):
+                continue
+            budget -= len(body.encode())
+            if budget < 0:
+                raise ValueError("Sandbox input exceeds 12 MB")
+            dest = staged / path
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(body, encoding="utf-8")
+        for path, c in changes.items():
+            dest = staged / path
+            if c["after"] is None:
+                dest.unlink(missing_ok=True)
+            else:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_text(c["after"], encoding="utf-8")
+        args = [
+            docker,
+            "run",
+            "--name",
+            name,
+            "--rm",
+            "--pull=never",
+            "--network=none",
+            "--read-only",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges",
+            "--pids-limit=64",
+            "--cpus=1",
+            "--memory=256m",
+            "--user=65534:65534",
+            "--tmpfs",
+            "/tmp:rw,nosuid,size=32m",
+            "-v",
+            f"{staged}:/work:ro",
+            "-w",
+            "/work",
+            "-e",
+            "PYTHONDONTWRITEBYTECODE=1",
+            image,
+            *argv,
+        ]
+        os.chmod(staged, 0o755)
+        try:
+            return await process(args, root, 60)
+        finally:
+            await process([docker, "rm", "-f", name], root, 10)

@@ -1,0 +1,102 @@
+$background: #0D0D0F;
+$surface: #141418;
+$raised: #1C1C22;
+$line: #2B2B33;
+$crimson: #FF334F;
+$ember: #FF6738;
+$gold: #FFC857;
+$text: #F4F4F5;
+$secondary: #71717A;
+$muted: #A1A1AA;
+$success: #39E58C;
+$info: #64B5FF;
+
+Screen { background: $background; color: $text; }
+* { scrollbar-background: $background; scrollbar-color: $line; scrollbar-color-hover: $secondary; scrollbar-size: 1 1; }
+#masthead { height: 3; padding: 1 2 0 2; layout: horizontal; }
+#masthead-brand { width: 1fr; color: $text; text-style: bold; }
+#simulation { width: auto; color: $gold; }
+#shell { height: 1fr; padding: 0 2; }
+#conversation { width: 1fr; height: 1fr; padding: 0 2 0 0; }
+#brand { height: 11; margin-top: 1; }
+#dashboard { height: auto; padding: 1 0; border-top: solid $line; border-bottom: solid $line; }
+#dashboard-title { color: $secondary; height: 1; margin-bottom: 1; }
+#dashboard-data { height: auto; }
+#welcome { height: auto; margin: 2 0 1 0; }
+.eyebrow { height: 1; color: $secondary; text-style: bold; margin-bottom: 1; }
+.crimson { color: $crimson; }
+.muted { color: $secondary; height: auto; }
+#welcome-title { height: auto; text-style: bold; color: $text; margin-bottom: 1; }
+#welcome-copy { height: auto; color: $muted; margin-bottom: 1; }
+#examples { height: auto; }
+#examples Button { margin-right: 1; height: 3; border: none; background: $surface; color: $muted; min-width: 16; }
+#examples Button:hover { color: $text; background: $raised; }
+#transcript { height: auto; }
+.message-label { color: $crimson; height: auto; margin-top: 1; text-style: bold; }
+.message-body { height: auto; margin: 0; padding: 0; background: $background; }
+Markdown { background: $background; padding: 0; margin: 0; }
+MarkdownH3 { color: $text; margin-top: 1; }
+MarkdownFence { background: $surface; border-left: thick $line; }
+.tool-call { height: auto; background: $surface; border: none; margin-top: 1; padding: 0; }
+.tool-call Contents { padding: 0 1 1 2; }
+.tool-call Static { height: auto; color: $muted; }
+CollapsibleTitle { color: $muted; padding: 0 1; }
+CollapsibleTitle:hover, CollapsibleTitle:focus { background: $raised; color: $text; }
+#rail { width: 39; height: 1fr; padding-left: 2; border-left: solid $line; }
+#rail-heading { height: 2; color: $secondary; margin-top: 1; }
+#rail-mode { height: auto; color: $gold; margin-bottom: 1; }
+.agent-card { height: auto; border: none; padding: 0; margin-bottom: 1; background: $surface; }
+.agent-card Contents { padding: 1; }
+.agent-detail { height: auto; }
+#rail-note { height: auto; color: $secondary; margin-top: 1; }
+#pipeline-button { width: 100%; height: 3; background: $surface; border: none; color: $muted; }
+#composer-area { dock: bottom; height: auto; padding: 0 2; background: $background; }
+#suggestions { height: auto; max-height: 9; border: solid $line; background: $surface; padding: 0; display: none; }
+#suggestions > .option-list--option-highlighted { background: $raised; color: $text; }
+#composer-heading { height: 1; color: $crimson; margin-top: 1; }
+#prompt { height: 4; min-height: 3; max-height: 7; border: none; border-left: thick $crimson; background: $surface; padding: 0 1; }
+#prompt:focus { border: none; border-left: thick $crimson; }
+#input-hints { height: 1; color: $secondary; margin: 0 0 1 0; }
+#status-bar { dock: bottom; height: 2; background: $surface; color: $muted; padding: 0 1; }
+#proposal { height: auto; border-left: thick $crimson; padding: 1 2; margin-top: 1; background: $surface; }
+#project-title { background: $background; border: tall $line; margin-bottom: 1; }
+.proposal-controls { height: auto; }
+#proposal-mode { width: 18; margin-right: 1; }
+.proposal-controls Button { margin-right: 1; min-width: 10; }
+#strategy { height: auto; color: $gold; margin: 1 0; }
+Button { background: $raised; border: tall $line; color: $text; }
+Button.-primary { background: $crimson; color: $background; text-style: bold; border: tall $crimson; }
+Button:focus { text-style: bold; border: tall $gold; }
+Input { background: $background; border: tall $line; }
+Input:focus { border: tall $crimson; }
+Select { background: $background; }
+SelectCurrent { border: tall $line; background: $background; }
+Select:focus > SelectCurrent { border: tall $crimson; }
+ModalScreen { align: center middle; background: #000000 70%; }
+#modal { width: 76; max-width: 95%; max-height: 90%; height: auto; padding: 1 2; background: $surface; border: solid $line; border-top: thick $crimson; }
+.modal-title { text-style: bold; color: $crimson; height: 2; }
+.inspector { height: 80%; }
+#inspector-scroll { height: 1fr; margin-bottom: 1; }
+#inspector-scroll Markdown, #inspector-scroll Static { background: $surface; height: auto; }
+.picker { height: 28; }
+#picker-options { height: 1fr; margin: 1 0; background: $surface; border: none; }
+.model-row { height: 3; margin-top: 1; }
+.role-label { width: 17; padding-top: 1; }
+.model-row Select { width: 1fr; }
+.modal-actions { height: 3; margin-top: 1; }
+.modal-actions Button { margin-right: 1; }
+Checkbox { background: $surface; border: none; margin-bottom: 1; }
+.compose-modal { height: 80%; }
+#expanded-editor { height: 1fr; background: $background; }
+Screen.narrow #rail { display: none; }
+Screen.narrow #brand { height: 4; }
+Screen.narrow #shell { padding: 0 1; }
+Screen.narrow #conversation { padding: 0; }
+Screen.narrow #composer-area { padding: 0 1; }
+Screen.narrow #masthead { padding-left: 1; padding-right: 1; }
+Screen.narrow .proposal-controls { layout: vertical; }
+Screen.narrow .proposal-controls Button, Screen.narrow #proposal-mode { width: 100%; margin: 0; }
+Screen.short #brand { display: none; }
+Screen.short #dashboard { display: none; }
+Screen.short #prompt { height: 3; }
+Screen.short #input-hints { margin-bottom: 0; }

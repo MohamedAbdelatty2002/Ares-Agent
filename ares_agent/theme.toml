@@ -1,0 +1,19 @@
+[palette]
+background = "#0D0D0F"
+surface = "#141418"
+raised = "#1C1C22"
+line = "#2B2B33"
+crimson = "#FF334F"
+ember = "#FF6738"
+gold = "#FFC857"
+text = "#F4F4F5"
+secondary = "#71717A"
+muted = "#A1A1AA"
+success = "#39E58C"
+info = "#64B5FF"
+cyan = "#64D8ED"
+purple = "#BF9AFF"
+
+[motion]
+startup_seconds = 1.4
+frames_per_second = 15
