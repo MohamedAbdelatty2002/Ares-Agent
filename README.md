@@ -1,9 +1,10 @@
-<p align="center">
-  <img src="./assets/ares-banner.webp" width="960" alt="A dark Ares helmet framed by an ember-red halo">
+
+<p align="center"> 
+  <img src="./assets/ares.png" width="960" alt=">
 </p>
 
 <h1 align="center">ARES AGENT</h1>
-<p align="center">A terminal coding agent that carries a project from prompt to verified files.</p>
+<p align="center">A terminal coding agent</p>
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#connect-your-models">Models</a> ·
