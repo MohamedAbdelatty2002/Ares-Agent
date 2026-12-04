@@ -4,8 +4,6 @@
 </p>
     
 <br></br> 
-
-
 <h1 align="center">ARES AGENT</h1> 
 <p align="center">A terminal coding agent</p>
 <p align="center">
