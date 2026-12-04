@@ -3,7 +3,10 @@
   <img src="./assets/ares.png" width="960" alt=">
 </p>
 
-<h1 align="center">ARES AGENT</h1>
+
+
+
+<h1 align="center">ARES AGENT</h1> 
 <p align="center">A terminal coding agent</p>
 <p align="center">
   <a href="#install">Install</a> ·
