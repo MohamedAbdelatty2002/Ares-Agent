@@ -19,6 +19,10 @@ from rich.text import Text
 from textual.widgets import RichLog
 
 from . import __version__
+from .apps import CATALOG as APP_CATALOG
+from .apps import Apps, app_spec, describe
+from .apps import linked as linked_apps
+from .apps import validate as validate_app_read
 from .changes import Changes, pending, review_decision
 from .commands import COMMANDS
 from .context import inventory
@@ -147,6 +151,8 @@ class Controller:
         if s["error"]:
             rows.append(s["error"])
         self.app.write("\n".join(rows), "CHECKPOINT")
+        if hasattr(self.app, "refresh_display"):
+            self.app.refresh_display()
 
     def display(self):
         if (
@@ -198,7 +204,7 @@ class Controller:
                     + usage.get("input", 0)
                     + usage.get("output", 0)
                 )
-        for role, task in tasks.items():
+        for role, task in sorted(tasks.items(), key=lambda item: {"active": 0, "complete": 2}.get(item[1]["state"], 1)):
             label = task["state"]
             if any(
                 task.get(key) for key in ("pending_question", "pending_workspace", "pending_repair")
@@ -208,7 +214,9 @@ class Controller:
                 label = s["phase"]
             tokens = role_tokens.get(role, 0)
             rail.append(
-                "\n▎ " + role + "\n", style="bold " + colors.get(role.split("-")[0], "#ff5a63")
+                "\n▎ " + role + "\n", style="bold " + (
+                    "#8391a4" if label == "complete" else colors.get(role.split("-")[0], "#ff5a63")
+                )
             )
             rail.append(
                 "  "
@@ -271,6 +279,8 @@ class Controller:
                     continue
                 if ev.kind != Kind.STREAM:
                     self.refresh()
+                if hasattr(self.app, "mission_event"):
+                    self.app.mission_event(ev)
                 if ev.kind == Kind.STREAM:
                     self.partial = ev.text
                 elif ev.kind == Kind.DONE:
@@ -301,6 +311,8 @@ class Controller:
             pass
         except (OSError, ValueError, Timeout) as exc:
             stalled = self.store.get(pid)[0]["phase"] == "paused"
+            if not stalled and hasattr(self.app, "damage"):
+                self.app.damage(fatal=True)
             self.app.write(clean(str(exc)), "PAUSED" if stalled else "BLOCKED")
         finally:
             if not task.done():
@@ -678,7 +690,7 @@ class Controller:
         if action == "install":
             self.tool_permission = "read"
             self.tool_run = asyncio.create_task(self.install_plugin(plugin))
-            action = "Downloading" if plugin.revision else "Loading"
+            action = "Downloading" if plugin.revision or plugin.upstream else "Loading"
             return f"{action} {plugin.title} v{plugin.version}…"
         await asyncio.to_thread(set_plugin_enabled, self.store, plugin, action == "enable")
         return f"{plugin.title} {action}d for future runs."
@@ -756,6 +768,112 @@ class Controller:
         label = "One model" if self.cfg.only_model else "Base routing"
         self.render_dashboard()
         return f"{label} · {self.cfg.base_model or 'automatic'} · new missions"
+
+    async def cmd_apps(self, arg):
+        action, _, rest = arg.partition(" ")
+        action = action.casefold()
+        if action == "list":
+            links = linked_apps(self.store)
+            return "\n".join(
+                f"{spec.label} · " + (clean(links[name]["account"]) if name in links else "available")
+                for name, spec in APP_CATALOG.items()
+            )
+        if not action:
+            if (self.approval_task and not self.approval_task.done()) or self.decision_lock.locked():
+                raise ValueError("Finish the current terminal choice first")
+            self.approval_task = asyncio.create_task(self.choose_app())
+            return None
+        name, _, target = rest.strip().partition(" ")
+        if action in {"connect", "disconnect", "ask"}:
+            name = name.casefold()
+            label = app_spec(name).label
+            target = target.strip()
+            if action == "ask":
+                if not target:
+                    raise ValueError("Use /apps ask <app> <question>")
+                if name not in linked_apps(self.store):
+                    raise ValueError(f"Connect {label} first with /apps connect {name}.")
+                self.app.write(target, "YOU")
+                await self.ask_side(target, parent_project=None, apps=(name,))
+                return None
+            if action == "disconnect" and target:
+                raise ValueError("Use /apps disconnect <app>")
+            return self.schedule_app(name, action, target.strip('"'))
+        app_spec(action)
+        if not name:
+            return describe(action)
+        name = name.casefold()
+        target = target.strip()
+        validate_app_read(action, name, target)
+        return self.schedule_app(action, name, target)
+
+    def schedule_app(self, name, action, target):
+        if self.tool_run and not self.tool_run.done():
+            raise ValueError("Wait for the current terminal operation")
+        if action not in {"connect", "disconnect"} and name not in linked_apps(self.store):
+            raise ValueError(f"Connect the app first with /apps connect {name}.")
+        self.tool_permission = "read"
+        self.tool_run = asyncio.create_task(self.run_app_operation(name, action, target))
+        label = app_spec(name).label
+        return f"{label} · " + ("Connecting…" if action == "connect" else "Working…")
+
+    async def run_app_operation(self, name, action, target):
+        service = Apps(self.store)
+        label = app_spec(name).label
+        try:
+            async with asyncio.timeout(205 if action == "connect" else 45):
+                if action == "connect":
+                    account = await service.connect(name, target)
+                    output = f"Connected {account} · read-only access.\n{describe(name)}"
+                elif action == "disconnect":
+                    removed = await service.disconnect(name)
+                    output = f"{label} disconnected."
+                    if not removed:
+                        output += " Remove the old credential in your OS keyring."
+                else:
+                    output = await service.run(name, action, target)
+            self.app.write(output, label.upper())
+        except TimeoutError:
+            self.app.write("App operation timed out. Try again.", label.upper())
+        except (OSError, ValueError) as exc:
+            self.app.write(clean(str(exc)), label.upper())
+
+    async def choose_app(self):
+        labels = {spec.label: name for name, spec in APP_CATALOG.items()}
+        selection = await self.decide(
+            Decision("Apps", await self.cmd_apps("list"), (*labels, "Close"), choose_any=True)
+        )
+        if selection not in labels:
+            return
+        name = labels[selection]
+        try:
+            if name not in linked_apps(self.store):
+                options = ("Connect", "Close")
+                picked = await self.decide(Decision(selection, f"Connect read-only access to {selection}.", options))
+                if picked == "Connect":
+                    path = ""
+                    if name == "gmail" and not (os.getenv("ARES_GMAIL_CLIENT_FILE") or os.getenv("ARES_GMAIL_ACCESS_TOKEN")):
+                        path = await self.decide(Decision(selection, "Enter the Google OAuth Desktop client JSON path.", freeform=True))
+                        if not path:
+                            return
+                    self.app.write(await self.cmd_apps(f"connect {name} {path}"), "/apps")
+                return
+            commands = {*app_spec(name).operations, "disconnect"}
+            choices = (*app_spec(name).operations, "disconnect", "Close")
+            action = await self.decide(Decision(selection, describe(name), choices, choose_any=True))
+            if action not in commands:
+                return
+            if action == "disconnect":
+                command = f"disconnect {name}"
+            else:
+                target = app_spec(name).operations[action]
+                supplied = await self.decide(Decision(selection, f"Enter {target}.", freeform=True)) if target else ""
+                if supplied is None:
+                    return
+                command = f"{name} {action} {supplied}"
+            self.app.write(await self.cmd_apps(command), "/apps")
+        except (OSError, ValueError) as exc:
+            self.app.write(clean(str(exc)), "/apps")
 
     async def cmd_access(self, arg):
         if arg:
@@ -1095,7 +1213,7 @@ class Controller:
         parent = self.pid if self.state and self.state["category"] == "development" else None
         await self.ask_side(arg, parent_project=parent)
 
-    async def ask_side(self, question, *, parent_project):
+    async def ask_side(self, question, *, parent_project, apps=()):
         if self.side and not self.side.done():
             raise ValueError("A side question is already running")
         if not self.cfg.models:
@@ -1117,10 +1235,12 @@ class Controller:
                     cfg,
                     parent_project=parent_project,
                     conversation=True,
+                    apps=apps,
                 )
-                await Engine(self.store, cfg, self.transport).run(pid)
+                await Engine(self.store, cfg, self.transport, decide=self.decide if apps else None).run(pid)
                 s = self.store.get(pid)[0]
-                self.app.write(next(reversed(s["tasks"].values()))["output"], "SIDE QUESTION")
+                label = "APP QUESTION" if apps else "SIDE QUESTION"
+                self.app.write(next(reversed(s["tasks"].values()))["output"], label)
             except Exception as exc:
                 self.app.write(clean(str(exc)), "SIDE QUESTION")
 
@@ -1293,6 +1413,13 @@ class Controller:
 
     async def cmd_logs(self, arg):
         return "\n".join("  ".join(row) for row in self.store.logs(self.need()))
+
+    async def cmd_rewind(self, arg):
+        self.need()
+        self.app.action_rewind()
+
+    async def cmd_png(self, arg):
+        return f"PNG saved to {await self.app.capture_png(self.store.home / 'screenshots', arg)}"
 
     async def cmd_model(self, arg):
         if not arg:

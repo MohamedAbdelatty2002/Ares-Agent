@@ -22,6 +22,7 @@ class Kind(StrEnum):
     BUDGET = "budget.updated"
     REVIEW = "review.completed"
     PLUGIN = "plugin.active"
+    CHECK_FAILED = "check.failed"
 
 
 @dataclass(frozen=True)

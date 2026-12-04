@@ -20,7 +20,9 @@ from .storage import atomic_text
 
 
 class SourceReadRequired(WorkspaceIssue):
-    pass
+    def __init__(self, names):
+        self.names = tuple(names)
+        super().__init__(", ".join(self.names), "Read current file versions before editing them")
 
 
 def current(root, name):
@@ -33,6 +35,7 @@ def proposal(root, raw, hashes, prior, *, generated_lock=False):
         raise ValueError("Expected at most 32 file proposals")
     changes = dict(prior)
     seen = set()
+    unread = []
     for item in raw:
         name, after = item["path"], item["content"]
         limit = (
@@ -53,7 +56,8 @@ def proposal(root, raw, hashes, prior, *, generated_lock=False):
             and hashes.get(name) != oldhash
             and not (name in prior and prior[name]["base"] == oldhash)
         ):
-            raise SourceReadRequired(name, "Read the current file before editing it")
+            unread.append(name)
+            continue
         if before == after:
             changes.pop(name, None)
             continue
@@ -72,6 +76,8 @@ def proposal(root, raw, hashes, prior, *, generated_lock=False):
             "hash": digest(after.encode()) if after is not None else None,
             "diff": diff,
         }
+    if unread:
+        raise SourceReadRequired(unread)
     return changes
 
 

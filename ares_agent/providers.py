@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from dataclasses import dataclass
 from urllib.parse import quote
@@ -10,6 +11,17 @@ import httpx
 
 from .security import digest
 from .settings import PRESETS, Connection, Model
+
+
+def supports_images(connection, model):
+    return (
+        "vision" in model.capabilities
+        or connection.protocol == "codex"
+        or connection.protocol == "gemini" and model.id.startswith("gemini-")
+        or connection.protocol == "messages" and model.id.startswith(("claude-3", "claude-haiku-4", "claude-sonnet-4", "claude-opus-4"))
+        or connection.endpoint == PRESETS["openai"][1]
+        and model.id.startswith(("gpt-4o", "gpt-4.1", "gpt-5", "gpt-6", "o3", "o4"))
+    )
 
 
 class ProviderError(RuntimeError):
@@ -162,12 +174,13 @@ class Transport:
 
     @staticmethod
     def request(
-        c, m, system, content, limit, structured, effort, tool, *, savings_profile="standard"
+        c, m, system, content, limit, structured, effort, tool, *, savings_profile="standard", images=()
     ):
         if effort and effort not in m.efforts:
             raise ValueError("Reasoning effort is absent from the model registry")
         if tool and "tools" not in m.capabilities:
             raise ValueError("Tool calling is absent from the model registry")
+        attachments = [base64.b64encode(data).decode("ascii") for data in images]
         if c.protocol == "messages":
             body = {
                 "model": m.id,
@@ -179,6 +192,12 @@ class Transport:
             if "cache" in m.capabilities:
                 body["system"] = [
                     {"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}
+                ]
+            if attachments:
+                body["messages"][0]["content"] = [
+                    {"type": "text", "text": content},
+                    *({"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}
+                      for data in attachments),
                 ]
             if tool:
                 body.update(
@@ -208,6 +227,9 @@ class Transport:
             if m.id.startswith("gemma-"):
                 body.pop("systemInstruction")
                 body["contents"][0]["parts"][0]["text"] = system + "\n\n" + content
+            body["contents"][0]["parts"].extend(
+                {"inlineData": {"mimeType": "image/jpeg", "data": data}} for data in attachments
+            )
             if tool:
                 body.update(
                     tools=[{"functionDeclarations": [tool]}],
@@ -229,6 +251,12 @@ class Transport:
             m.output_parameter: limit,
         }
         native_cache = savings_profile == "full" and c.endpoint == PRESETS["openai"][1]
+        if attachments:
+            body["messages"][1]["content"] = [
+                {"type": "text", "text": content},
+                *({"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{data}"}}
+                  for data in attachments),
+            ]
         if "stream_usage" in m.capabilities or native_cache:
             body["stream_options"] = {"include_usage": True}
         if effort:
@@ -261,6 +289,7 @@ class Transport:
         tool=None,
         schema=None,
         savings_profile="standard",
+        images=(),
     ):
         if c.protocol == "codex":
             if not c.approved:
@@ -279,6 +308,7 @@ class Transport:
                 effort=effort,
                 schema=schema,
                 savings_profile=savings_profile,
+                images=images,
             ):
                 yield text
             return
@@ -293,6 +323,7 @@ class Transport:
             effort,
             tool,
             savings_profile=savings_profile,
+            images=images,
         )
         terminal = False
         done = False

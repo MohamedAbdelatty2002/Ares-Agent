@@ -245,6 +245,17 @@ class Catalog:
                         result = message.get("result")
                         if isinstance(result, dict):
                             return result
+                        if method == "account/read":
+                            error = message.get("error")
+                            code = error.get("code") if isinstance(error, dict) else None
+                            if code not in (-32601, -32602):
+                                outcome = failure(error)
+                                if isinstance(outcome, ProviderCapacityError) or str(outcome) == SIGN_IN:
+                                    raise outcome
+                                raise ProviderCapacityError(
+                                    "The Codex account check is temporarily unavailable. Resume when it responds.",
+                                    retryable=True,
+                                )
                         raise ProviderError(
                             f"Codex could not complete {method}. Check your Codex CLI version and login."
                         )
@@ -263,6 +274,16 @@ class Catalog:
 
 
 async def account_catalog(*, include_models: bool = True) -> tuple[bool, list[dict[str, Any]]]:
+    try:
+        return await _read_catalog(include_models)
+    except ProviderCapacityError as exc:
+        if not exc.retryable:
+            raise
+        await asyncio.sleep(min(exc.retry_after or .3, 3))
+        return await _read_catalog(include_models)
+
+
+async def _read_catalog(include_models: bool) -> tuple[bool, list[dict[str, Any]]]:
     with tempfile.TemporaryDirectory(prefix="ares-codex-") as cwd:
         async with child(
             ["app-server", "--listen", "stdio://", *options(CODEX_OPTIONS)], cwd
@@ -386,6 +407,7 @@ async def generate(
     effort: str = "",
     schema: dict[str, Any] | None = None,
     savings_profile: str = "standard",
+    images=(),
 ) -> AsyncIterator[str]:
     if effort and effort not in model.efforts:
         raise ValueError("Reasoning effort is absent from the Codex model registry")
@@ -422,6 +444,10 @@ async def generate(
         instructions.write_text(f"{system}\n{bridge}\n", encoding="utf-8")
         overrides["model_instructions_file"] = instructions.as_posix()
         args = ["exec", *EXEC_FLAGS, *options(overrides), "--model", model.id]
+        for i, image in enumerate(images, 1):
+            attachment = Path(cwd) / f"reference-{i}.jpg"
+            attachment.write_bytes(image)
+            args.append(f"--image={attachment}")
         if schema is not None:
             path = Path(cwd) / "output-schema.json"
             path.write_text(json.dumps(strict_schema(schema)), encoding="utf-8")

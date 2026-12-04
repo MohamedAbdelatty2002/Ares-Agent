@@ -49,7 +49,7 @@ class PromptEditor(TextArea):
     BINDINGS = [
         Binding("enter,ctrl+enter", "send", "Send", priority=True),
         Binding("shift+enter,ctrl+j", "newline", "New line", priority=True),
-        Binding("tab", "complete", "Complete"),
+        Binding("tab", "complete", "Complete", priority=True),
         Binding("up", "previous", "Previous"),
         Binding("down", "next", "Next"),
         Binding("escape", "dismiss_suggestions", "Dismiss"),

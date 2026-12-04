@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "name": "impeccable",
+  "version": 1,
+  "categories": ["development", "review"],
+  "signals": ["impeccable", "frontend", "front end", "front-end", "ui", "ux", "website", "web app", "web design", "landing page", "dashboard", "portfolio", "showcase", "typography", "css", "html", "responsive layout"],
+  "conflicts": ["backend", "back-end", "database", "lockfile"],
+  "overrides": ["impeccable", "ui", "frontend", "front end", "website", "dashboard", "html", "css", "design"],
+  "suffixes": [".html", ".css", ".scss", ".jsx", ".tsx", ".vue", ".astro", ".svelte"],
+  "directories": ["components", "pages", "views", "ui", "styles"],
+  "filenames": ["app.js", "main.js", "site.js"],
+  "context_files": ["product.md", "design.md"],
+  "role_notes": {
+    "ARCHITECT": "Use PRODUCT.md and DESIGN.md when present. Match the surface to what visitors do: persuade, experience, operate or read. Carry the supplied direction through the file assignments.",
+    "BUILDER": "Honor the brief and references. Make one distinctive composition fit the product, including real content, an obvious primary action and responsive states. Use the existing design tokens when refining. Give motion an intended purpose and a reduced-motion state.",
+    "REVIEWER": "Check the integrated UI against the brief, including the first viewport, mobile flow, focus, reduced motion, and interaction states. Report concrete defects with the affected file. Identify which screenshots or runtime evidence you actually received.",
+    "REPAIR": "Fix the reported defects while respecting the supplied direction, semantics and responsive behavior."
+  },
+  "variants": [
+    [["landing page", "portfolio", "showcase"], "Let the subject shape the composition, imagery and pacing."],
+    [["dashboard", "settings", "admin panel"], "Make the most common task easy to scan and complete."],
+    [["docs", "article"], "Optimize reading measure, headings and navigation for comprehension."]
+  ],
+  "checks": ["html-accessibility"]
+}

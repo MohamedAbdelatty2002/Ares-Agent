@@ -16,6 +16,7 @@ COMMANDS = [
         ("/status", "Project phase, blockers and usage"),
         ("/project", "Create and enter a new workspace folder", "<name>"),
         ("/models", "Choose a model or refresh a provider", "[refresh provider]"),
+        ("/apps", "Connect GitHub or Gmail and choose what to read", "[list | connect | disconnect | ask | app]"),
         ("/plugins", "Browse or manage installed prompt plugins", "[list | install | show | enable | disable | source] [name]"),
         (
             "/concise",
@@ -67,6 +68,8 @@ COMMANDS = [
         ("/copy", "Copy the latest agent response"),
         ("/recall", "Inspect original compacted tool output", "<handle>"),
         ("/logs", "Read project event history"),
+        ("/rewind", "Browse completed turns without changing the mission"),
+        ("/png", "Save the current terminal view as PNG", "[filename.png]"),
         (
             "/config",
             "Provider setup and preferences",
@@ -107,3 +110,34 @@ def suggest(query: str) -> list[Command]:
         key=lambda c: fuzzy(query, c.name),
         reverse=True,
     )[:8]
+
+
+def arguments(command, completed, *, models=(), plugins=(), apps=()):
+    first = completed[0] if completed else ""
+    if command == "/apps":
+        if len(completed) == 1 and first in {"connect", "disconnect", "ask"}:
+            return tuple(apps)
+        if len(completed) == 1 and first in apps:
+            return tuple(apps[first].operations)
+        return () if completed else ("list", "connect", "disconnect", "ask", *apps)
+    if command == "/plugins":
+        return tuple(plugins) if len(completed) == 1 and first != "list" else (
+            () if completed else ("list", "install", "enable", "disable", "show", "source")
+        )
+    if command in {"/model", "//model", "/models"}:
+        if not completed:
+            return ("auto", "refresh", *models) if command == "/models" else ("auto", *models)
+        if len(completed) == 1 and first in models:
+            return ("only",)
+        if len(completed) == 1 and first == "refresh":
+            return tuple(dict.fromkeys(model.partition("/")[0] for model in models))
+        return ()
+    if completed:
+        return ()
+    return {
+        "/access": ("review", "full"),
+        "/concise": ("normal", "concise", "terse", "ultra"),
+        "/budget": ("tokens", "seconds", "off"),
+        "/snap": ("restore",),
+        "/config": ("setup", "codex", "provider", "motion", "auto-apply", "auto-title"),
+    }.get(command, ())

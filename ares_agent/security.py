@@ -5,13 +5,15 @@ import json
 import os
 import re
 import stat
+import tokenize
+from io import StringIO
 from pathlib import Path
 
 ASSIGN = re.compile(
     r"(?im)(\b(?:[\w-]*(?:api[_-]?key|password|passwd|token|secret|credential|authorization)[\w-]*)\b[\"']?\s*[:=]\s*[\"']?)(?!\[redacted\])[^\s\"',;}{]{4,}"
 )
 TOKENS = re.compile(
-    r"(?i)(?:\bBearer\s+\S+|\b(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA)[A-Za-z0-9_.-]{10,}|-----BEGIN [^\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\n]*PRIVATE KEY-----|\Z))"
+    r"(?i)(?:\bBearer[ \t]+[A-Za-z0-9._~+/=-]+|\b(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA)[A-Za-z0-9_.-]{10,}|-----BEGIN [^\n]*PRIVATE KEY-----[\s\S]*?(?:-----END [^\n]*PRIVATE KEY-----|\Z))"
 )
 _CONTROLS = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 SKIP = {
@@ -42,6 +44,7 @@ SUFFIXES = {
     ".txt",
     ".toml",
     ".json",
+    ".jsonc",
     ".yaml",
     ".yml",
     ".js",
@@ -50,6 +53,7 @@ SUFFIXES = {
     ".jsx",
     ".css",
     ".html",
+    ".htm",
     ".sql",
     ".rs",
     ".go",
@@ -97,8 +101,24 @@ PROJECT_NAMES = {
     "license",
     "dockerfile",
     ".env.example",
+    "yarn.lock",
+    "bun.lock",
 }
-SENSITIVE_NAME = re.compile(r"secret|credential|password|private[_-]?key|\.env\b", re.I)
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
+SENSITIVE_NAME = re.compile(r"secret|credential|password|passwd|private[_-]?key|\.env\b", re.I)
+CREDENTIAL_FILES = re.compile(r"(?:secrets?|credentials?|passwords?|passwd|private[_-]?keys?)(?:[._-](?:local|prod(?:uction)?|dev(?:elopment)?|backup|store|vault))?", re.I)
+JS_SUFFIXES = {".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs", ".mts", ".cts"}
+SOURCE_SUFFIXES = JS_SUFFIXES | {
+    ".py", ".rs", ".go", ".java", ".c", ".h", ".cpp", ".html", ".htm", ".css",
+    ".scss", ".sass", ".less", ".vue", ".svelte", ".astro",
+}
+JS_LITERALS = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/|'(?:\\[\s\S]|[^'\\])*'|\"(?:\\[\s\S]|[^\"\\])*\"|`(?:\\[\s\S]|[^`\\])*`")
+JS_REFERENCE = re.compile(
+    r"(?:await\s+)?(?:"
+    r"(?:env|Deno\.env|form|formData|searchParams)\.get\(\s*['\"][\w.-]+['\"]\s*\)"
+    r"|[$A-Za-z_][\w$]*(?:(?:\?\.|\.)[$A-Za-z_][\w$]*)*(?:\(\s*\))?"
+    r")(?:\s*(?:\?\?|\|\|)\s*(?:''|\"\"))?(?=[ \t]*[,;)}\]\n]|[ \t]*\Z)"
+)
 
 
 def review_new_path(name):
@@ -116,8 +136,18 @@ def supported_name(leaf):
 
 
 def sensitive_filename(name):
-    parent, _, leaf = name.rpartition("/")
-    return SENSITIVE_NAME.search(parent if leaf.lower() == ".env.example" else name)
+    *parents, filename = name.split("/")
+    leaf = Path(filename)
+    if leaf.suffix.lower() in SOURCE_SUFFIXES:
+        # Source modules can legitimately implement credential handling. Keep
+        # conventional credential containers protected and inspect source bytes.
+        if re.fullmatch(r"(?:secrets?|private[_-]?keys?)", leaf.stem, re.I):
+            return True
+        in_source_tree = parents and parents[0].casefold() in {
+            "src", "app", "lib", "tests", "components", "pages",
+        }
+        return not in_source_tree and any(CREDENTIAL_FILES.fullmatch(p) for p in [*parents, leaf.stem])
+    return bool(SENSITIVE_NAME.search("/".join(parents) if filename.lower() == ".env.example" else name))
 
 
 class WorkspaceIssue(ValueError):
@@ -127,6 +157,46 @@ class WorkspaceIssue(ValueError):
         self.summary = ""
         self.name = clean(str(name)).replace("\n", " ")[:400]
         super().__init__(f"{self.name}: {reason}")
+
+
+class CredentialContentIssue(WorkspaceIssue):
+    """A generated proposal needs to replace a credential literal with a reference."""
+
+
+def python_credential_literals(body):
+    matches = list(ASSIGN.finditer(body))
+    if not matches:
+        return False
+    try:
+        offsets = [0]
+        for line in body.splitlines(keepends=True):
+            offsets.append(offsets[-1] + len(line))
+        names = {
+            offsets[token.start[0] - 1] + token.start[1]
+            for token in tokenize.generate_tokens(StringIO(body).readline)
+            if token.type == tokenize.NAME
+        }
+    except (tokenize.TokenError, IndentationError):
+        return True
+    # A Python identifier is a reference. Values inside strings and comments
+    # still need inspection, including dictionary fields and config snippets.
+    return any(match.end(1) not in names for match in matches)
+
+
+def javascript_credential_literals(body):
+    # Recognize bare member expressions in executable source. An identical
+    # value in a quoted assignment, string or comment remains under inspection.
+    literals = iter(JS_LITERALS.finditer(body))
+    literal = next(literals, None)
+    for match in ASSIGN.finditer(body):
+        position = match.end(1)
+        while literal is not None and literal.end() <= position:
+            literal = next(literals, None)
+        if match[1].endswith(("'", '"')) or (literal is not None and literal.start() <= position):
+            return True
+        if not JS_REFERENCE.match(body, position):
+            return True
+    return False
 
 
 def check_text(name, body):
@@ -152,7 +222,18 @@ def check_text(name, body):
         inspected, include_tree=filename == "package-lock.json"
     ):
         return
-    raise WorkspaceIssue(name, "File contains protected data or non-text characters")
+    if _CONTROLS.search(inspected):
+        raise WorkspaceIssue(name, "File contains non-text control characters")
+    known_secret = TOKENS.search(inspected) or any(
+        value in inspected for value in (*env_secrets(), *_CONFIGURED_SECRETS.copy())
+    )
+    if not known_secret:
+        suffix = Path(filename).suffix.lower()
+        if suffix == ".py" and not python_credential_literals(inspected):
+            return
+        if suffix in JS_SUFFIXES and not javascript_credential_literals(inspected):
+            return
+    raise CredentialContentIssue(name, "File contains protected data. Use an environment or keyring reference for credentials.")
 
 
 def safe_npm_metadata(body, *, include_tree):
@@ -246,7 +327,7 @@ def digest(value: bytes) -> str:
 NPM_LOCK_LIMIT = 4 * 1024 * 1024
 
 
-def path_for(root: Path, name: str) -> Path:
+def path_for(root: Path, name: str, *, image=False) -> Path:
     if (
         not isinstance(name, str)
         or not name
@@ -281,17 +362,15 @@ def path_for(root: Path, name: str) -> Path:
         or sensitive_filename(name)
     ):
         raise WorkspaceIssue(name, "Protected location or credential filename")
-    if not supported_name(path):
+    if not (path.suffix.lower() in IMAGE_SUFFIXES if image else supported_name(path)):
         raise WorkspaceIssue(
             name,
             "Unsupported file type. Use a project text format such as SVG for artwork, or document an external asset",
         )
-    if path.exists() and (
-        not stat.S_ISREG(path.stat().st_mode)
-        or path.stat().st_nlink != 1
-        or path.stat().st_size > (NPM_LOCK_LIMIT if path.name == "package-lock.json" else 256_000)
-    ):
-        raise WorkspaceIssue(name, "File is not a bounded regular text file")
+    if (info := path.stat() if path.exists() else None) is not None:
+        limit = 12 * 1024 * 1024 if image else NPM_LOCK_LIMIT if path.name == "package-lock.json" else 256_000
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > limit:
+            raise WorkspaceIssue(name, f"Expected an unlinked regular file at most {limit:,} bytes")
     return path
 
 

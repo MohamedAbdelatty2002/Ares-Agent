@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from .apps import Apps
 from .changes import Changes
 from .context import inventory
 from .efficiency import evidence_block
@@ -45,6 +46,7 @@ TOOLS = {
     "memory.read": Tool({}, "read", 10, "memory"),
     "plugin.run": Tool({"name": str, "input": str}, "sandbox", 75, "plugin"),
     "mcp.call": Tool({"server": str, "name": str, "arguments": dict}, "external", 45, "mcp"),
+    "app.read": Tool({"app": str, "action": str, "target": str}, "app data", 45, "app_read"),
 }
 
 
@@ -200,6 +202,9 @@ class Toolbox:
         if name not in self.cfg.plugins:
             raise ValueError("Unknown configured plugin")
         return await self.shell([*self.cfg.plugins[name], input])
+
+    async def app_read(self, app, action, target):
+        return await Apps(self.store).run(app, action, target)
 
     async def mcp(self, server, name, arguments):
         from contextlib import AsyncExitStack

@@ -444,6 +444,7 @@ def aged_tool_results(results, query, retain, cache):
             "result.read",
             "ares_retrieve",
             "evidence.block",
+            "app.read",
         }:
             continue
         if row.get("recovery_handle") is None and retain is None:

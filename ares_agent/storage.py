@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from filelock import FileLock, Timeout
 
+from .apps import SCHEMA as APP_SCHEMA
 from .learning import SCHEMA, brief
 from .plugins import SCHEMA as PLUGIN_SCHEMA
 from .plugins import migrate as migrate_plugins
@@ -98,6 +99,7 @@ class Store:
             conn.executescript(SCHEMA)
             conn.executescript(PLUGIN_SCHEMA)
             migrate_plugins(conn)
+            conn.executescript(APP_SCHEMA)
 
     @contextmanager
     def connect(self):
@@ -114,7 +116,7 @@ class Store:
             raise ValueError("Invalid project ID")
         return self.home / "projects" / pid
 
-    def create(self, root, prompt, title, plan, category, cfg, strategy, *, parent_project=None):
+    def create(self, root, prompt, title, plan, category, cfg, strategy, *, parent_project=None, apps=(), assignments=None):
         from .memory import project_context
 
         root = Path(root).resolve()
@@ -147,7 +149,8 @@ class Store:
             "requirements": requirements(prompt),
             "revisions": [],
             "tasks": {
-                r: {"deps": deps, "state": "pending", "output": "", "model": "", "seconds": 0.0}
+                r: {"deps": deps, "state": "pending", "output": "", "model": "", "seconds": 0.0,
+                    **(assignments or {}).get(r, {})}
                 for r, deps in plan
             },
             "changes": {},
@@ -168,6 +171,8 @@ class Store:
             if workspace != root or parent["category"] != "development":
                 raise ValueError("Project conversation must share its development workspace")
             state["parent_project"] = parent_project
+        if apps:
+            state["apps"] = list(apps)
         if parent_project or category == "development":
             memory = project_context(self, root, parent_project)
             if memory:
@@ -336,6 +341,14 @@ class Store:
                 "AND role<>'VERIFIER' ORDER BY seq DESC LIMIT 1",
                 (pid,),
             ).fetchone()
+
+    def terminal_turns(self, pid):
+        with self.connect() as db:
+            return db.execute(
+                "SELECT role, substr(body,1,1800) FROM events "
+                "WHERE pid=? AND kind='task.completed' ORDER BY seq",
+                (pid,),
+            ).fetchall()
 
     def export(self, pid, *, draft=False):
         d = self.directory(pid)

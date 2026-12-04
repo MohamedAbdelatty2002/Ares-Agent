@@ -1,11 +1,11 @@
 
 <p align="center"> 
-  <img src="./assets/ares.png" width="960" alt=">
+  <img src="./assets/ares.png" width="960" alt="Ares Agent banner">
 </p>
     
 <br></br> 
 <h1 align="center">ARES AGENT</h1> 
-<p align="center">A terminal coding agent</p>
+<p align="center">A terminal coding agent · v0.10.1</p>
 <p align="center">
   <a href="#install">Install</a> ·
   <a href="#connect-your-models">Models</a> ·
@@ -63,11 +63,12 @@ ares --workspace /path/to/workspace
 
 Choose an existing parent directory with `--workspace`, then use `/project notes-app` to create a project folder there. Type your build request and press Enter. Use **F3** to inspect the changes and **F4** to see the assigned agents. Ares saves checkpoints as it works, and **F2** reopens saved sessions. Verified new files can be written automatically. In the default review mode, overwrites and deletions require approval in the terminal.
 
-## Design Studio
+## Skills and connected tools
 
-Open the inline catalog with `/plugins` or install the bundled frontend plugin with `/plugins install design-studio`. Design Studio works offline and adds role-specific design guidance and HTML checks to frontend missions in both Auto and single-model mode.
-
-Use `/plugins list` to check status, `/plugins source design-studio` to inspect the native pack, and `/plugins disable design-studio` or `/plugins enable design-studio` to toggle it. Ares also supports first-party packs pinned by commit and SHA-256.
+- **Frontend skills** include [Impeccable](https://github.com/pbakaus/impeccable) for art direction and design review, plus the bundled Design Studio pack. Open `/plugins` or run `/plugins install impeccable`.
+- **Connected tools** include read-only GitHub and Gmail through `/apps`. Ares asks before an agent reads connected data.
+- **Terminal tools** include Tab completion, token estimates in the file picker, a live token waterfall, F5 checkpoint browsing, and PNG captures with `/png`.
+- **Project continuity** includes autosaved drafts, checkpoint recovery, image references, and parallel builders for independent tasks.
 
 ## Commands
 
@@ -84,6 +85,7 @@ Use `/plugins list` to check status, `/plugins source design-studio` to inspect 
 | `/memory [search]` · `/remember <note>` · `/btw <question>` | Inspect saved context, record a decision, or ask a project question. |
 | `/museum [search]` · `/blocks` · `/rules` | Review past failures, repeated command candidates, and prompt-rule observations. |
 | `/caveman` · `/ultracave` · `/usage` | Use shorter replies and inspect model usage. |
+| `/plugins` · `/apps` | Manage skills and connected tools. |
 | `/help [search]` | Search the complete command list. |
 
 ## What makes Ares different

@@ -60,6 +60,12 @@ class Demo:
         )
 
     async def submit(self, text):
+        if text == "/png" or text.startswith("/png "):
+            from .settings import home
+
+            path = await self.app.capture_png(home() / "screenshots", text[4:].strip())
+            self.app.write(f"PNG saved to {path}", "SIMULATION")
+            return
         if text == "/stop":
             await self.close()
             return

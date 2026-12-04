@@ -27,6 +27,23 @@ def web_workflow(cfg, assessment, prompt):
     )
 
 
+def ready_brief(cfg, assessment, prompt):
+    if cfg.workflow or cfg.only_model or assessment.category != "development":
+        return False
+    if re.search(r"\b(?:skip (?:the )?(?:architect|planning)|start (?:implementing|building) directly)\b", prompt, re.I):
+        return True
+    if re.search(r"(?im)^\s*(?:[-*]\s*)?Files:\s*\S.*$", prompt):
+        return True
+    return len(prompt.split()) >= 75 and (
+        len(re.findall(r"(?m)^\s*(?:#{1,4} |[-*] |\d+[.)] )\S", prompt)) >= 3
+        or sum(bool(re.search(pattern, prompt, re.I)) for pattern in (
+            r"\b(?:responsive|mobile|breakpoint|layout|typography|palette|motion)\b",
+            r"\b(?:component|route|endpoint|homepage|section|page|interface)s?\b",
+            r"\b(?:use|include|must|acceptance|verify|require)\b",
+        )) == 3
+    )
+
+
 def choose(cfg, assessment, prompt, stats):
     if cfg.only_model:
         if assessment.category == "development":
@@ -37,6 +54,10 @@ def choose(cfg, assessment, prompt, stats):
         role = "REVIEWER" if assessment.category == "review" else "ASSISTANT"
         return [(role, [])], "One model."
     default = plan(assessment, cfg.mode, cfg.workflow)
+    if ready_brief(cfg, assessment, prompt):
+        return [("BUILDER", []), ("REVIEWER", ["BUILDER"]), ("VERIFIER", ["REVIEWER"])], (
+            "Use the supplied brief directly, then review and verify the implementation."
+        )
     if web_workflow(cfg, assessment, prompt):
         return [
             ("ARCHITECT", []),

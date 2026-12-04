@@ -1,10 +1,13 @@
 """Character-cell dashboard shared by the live and demonstration controllers."""
 
 import asyncio
-from collections import deque
+import json
+import re
+from collections import Counter, deque
 from copy import copy
 from pathlib import Path
 from time import monotonic
+from uuid import uuid4
 
 from rich import box
 from rich.console import Group
@@ -21,11 +24,18 @@ from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.widgets import Button, Input, OptionList, RichLog, Static, TextArea
 from textual.widgets.option_list import Option
 
+from . import terminal_fx as fx
+from .apps import CATALOG as APPS
 from .changes import pending
-from .commands import suggest
+from .commands import arguments, fuzzy, suggest
 from .components import ROLE_COLORS, ProjectProposal, PromptEditor
+from .context import inventory
+from .events import Kind
+from .mission_widgets import Constellation, RewindBar
+from .plugins import CATALOG as PLUGINS
 from .screens import Inspector, MissionFiles, Picker
-from .security import clean, read_text
+from .security import IMAGE_SUFFIXES, clean, path_for, read_text
+from .token_metrics import estimate_tokens
 
 FONT = {
     "A": [" ### ", "## ##", "#####", "## ##", "## ##"],
@@ -38,16 +48,20 @@ FONT = {
     "T": ["#####", "  #  ", "  #  ", "  #  ", "  #  "],
 }
 HELMET = Path(__file__).with_name("helmet.txt").read_text(encoding="utf-8").splitlines()
-INPUT_HINT = "Enter send    Ctrl+J newline    /models select    @ files    Ctrl+Q quit"
+INPUT_HINT = "Enter send  ·  Tab complete  ·  @ files  ·  F5 rewind  ·  Ctrl+Q quit"
+EMPTY_STATE = {}
 PULSES = {
-    "BUILDER": ("▱▱▰", "▱▰▱", "▰▱▱", "▱▰▱"),
-    "REVIEWER": ("[·  ]", "[ · ]", "[  ·]", "[ · ]"),
-    "VERIFIER": ("◴", "◷", "◶", "◵"),
-    "REPAIR": ("✦", "✧", "⋆", "✧"),
+    "ARCHITECT": ("λ ", "/λ", "λ/", " λ"),
+    "BUILDER": ("╵", "♨", "╽", "♨"),
+    "REVIEWER": ("⛨", "◇", "◆", "◇"),
+    "VERIFIER": ("⛨", "◈", "◆", "◈"),
+    "REPAIR": ("╵", "♨", "✦", "♨"),
 }
 
 
 class Emblem(Static):
+    glitch = -1
+
     def render(self):
         w = self.size.width
         if w < 77 or self.app.size.height < 29:
@@ -61,6 +75,10 @@ class Emblem(Static):
                 word = "".join(glyphs[j * len(glyphs) // width] for j in range(width))
                 row += " " * (2 - (i - 4) // 2) + word
             color = f"#ff{int(194 - 87 * i / 13):02x}{int(60 + 26 * i / 13):02x}"
+            if self.glitch >= 0 and (i + self.glitch) % 4 == 0:
+                shift = (self.glitch % 3) - 1
+                row = (" " + row)[1 - shift:] if shift <= 0 else " " + row
+                color = "#ff538c" if i % 2 else "#6de0f1"
             rows.append(row[:27], style=color)
             rows.append(row[27:], style=f"bold {color}")
             if i < 13:
@@ -77,6 +95,7 @@ class Terminal(App):
         ("f2", "sessions", "Saved sessions"),
         ("f3", "mission_files", "Mission files"),
         ("f4", "mission_agents", "Agents"),
+        ("f5", "rewind", "Rewind"),
         Binding("escape", "escape_picker", "Close picker", priority=True),
     ]
 
@@ -96,6 +115,28 @@ class Terminal(App):
         self.decision_request = None
         self.decision_reply = None
         self.model_only = False
+        self.started = self.last_input = self.last_signal = monotonic()
+        self.intro = True
+        self.last_pulse = -100.0
+        self.fx_frame = None
+        self.fx_state = None
+        self.fx_pid = None
+        self.last_role = ""
+        self.touched = {}
+        self.repairs = Counter()
+        self.last_fx_phase = ""
+        self.diff_animation = None
+        self.celebrated = None
+        self.victory_at = -100.0
+        self.last_usage_key = None
+        self.cached_call = None
+        self.budget_warned = False
+        self.turns = []
+        self.turns_key = None
+        self.file_cache = (None, 0.0, [])
+        self.file_refresh = None
+        self.file_cost = {}
+        self.pending_tab = None
 
     def compose(self) -> ComposeResult:
         with Horizontal(id="head"):
@@ -109,17 +150,23 @@ class Terminal(App):
             yield Button("F4 Agents", id="mission-agents")
             yield Button("Review access", id="mission-access")
             yield Button("", id="mission-action")
+        yield RewindBar()
         with Horizontal(id="main"):
             with Vertical(id="left"):
                 with VerticalScroll(id="welcome"):
                     yield Emblem(id="emblem")
+                    yield Static(id="forge", markup=False)
                     yield Static(id="dash")
                     yield Static(id="resume-row", markup=False)
                 yield RichLog(
                     id="feed", wrap=True, markup=False, max_lines=2500, highlight=False, min_width=1
                 )
                 yield Static(id="partial", markup=False)
+                yield Static(id="diff-sweep", markup=False)
+                yield Static(id="turn-preview", markup=False)
             with VerticalScroll(id="rail"):
+                yield Static(id="radar", markup=False)
+                yield Static(id="waterfall", markup=False)
                 yield Static(id="team", markup=False)
         with Vertical(id="input-area"):
             with Vertical(id="models-menu"):
@@ -139,10 +186,15 @@ class Terminal(App):
                 yield Input(placeholder="Type a reply and press Enter", id="decision-answer")
             yield OptionList(id="choices", markup=False)
             yield Static(id="activity", markup=False)
-            yield PromptEditor()
+            with Horizontal(id="composer"):
+                yield PromptEditor()
+                yield Static(id="budget-arc", markup=False)
             yield Static(id="paste-hint", markup=False)
             yield Static(INPUT_HINT, id="hints")
-        yield Static(id="foot", markup=False)
+        yield Static(id="embers", markup=False)
+        with Horizontal(id="status-line"):
+            yield Static(id="heartbeat", markup=False)
+            yield Static(id="foot", markup=False)
 
     def on_mount(self):
         self.query_one("#feed").display = False
@@ -152,6 +204,9 @@ class Terminal(App):
         self.query_one("#paste-hint").display = False
         self.query_one("#models-menu").display = False
         self.query_one("#decision-menu").display = False
+        for widget in ("rewind-bar", "turn-preview", "diff-sweep", "radar", "waterfall", "budget-arc", "embers", "forge"):
+            self.query_one(f"#{widget}").display = False
+        self.query_one("#budget-arc").tooltip = "Remaining mission allowance, including reservations"
         self.query_one("#session-picker").display = hasattr(self.control, "store")
         self.query_one("#prompt", PromptEditor).placeholder = "What are we building?"
         self.query_one("#prompt").focus()
@@ -245,6 +300,16 @@ class Terminal(App):
         if not self.query("#feed"):
             return
         rows = Text()
+        now = monotonic()
+        self.touched.update(dict.fromkeys(changes, now))
+        if not self.reduced_motion():
+            diff_lines = []
+            for change in list(changes.values())[:4]:
+                for line in change.get("diff", "").splitlines()[2:25]:
+                    if line.startswith(("+", "-")):
+                        diff_lines.append(line[:110])
+                        break
+            self.diff_animation = (now, diff_lines[:3]) if diff_lines else None
         for name, change in sorted(changes.items())[:6]:
             marker, color = (
                 ("- ", "#ff6578")
@@ -276,6 +341,8 @@ class Terminal(App):
         reply = asyncio.get_running_loop().create_future()
         self.action_escape_picker()
         self.decision_request, self.decision_reply = decision, reply
+        if not decision.choose_any:
+            self.notify(decision.title, title="Input needed", timeout=4)
         menu = self.query_one("#decision-menu")
         details = clean(decision.text)
         first = " ".join(details.strip().splitlines()[:2])
@@ -352,13 +419,13 @@ class Terminal(App):
         self.push_screen(Picker("Workspace files", [(n, n) for n in names], query), open_selected)
 
     def refresh_display(self):
-        if not self.is_mounted or not self.query("#foot"):
+        if not self.is_running or not self.is_mounted or not self.query("#foot"):
             return
         status, team, partial = self.control.display()
         revealed = self.reveal_preview()
         preview = partial or revealed
         role = getattr(self.control, "activity", lambda: "")()
-        reduce = getattr(getattr(self.control, "cfg", None), "reduced_motion", False)
+        reduce = self.reduced_motion()
         self.update_mission_strip(reduce)
         family = {"BUILD": "BUILDER", "CHECK": "REVIEWER"}.get(
             role.split("-")[0], role.split("-")[0]
@@ -376,7 +443,16 @@ class Terminal(App):
             {"BUILD": "BUILDER", "CHECK": "REVIEWER"}.get(role.split("-")[0], role.split("-")[0]),
             "(•_•)  routing",
         )
-        activity = f" {spinner}  {action}…   {role}   ·   /stop pause" if role else ""
+        torch = ""
+        state = getattr(self.control, "state", None) or EMPTY_STATE
+        if role and state.get("category") == "development":
+            tasks = state.get("tasks", {})
+            done = sum(task["state"] == "complete" for task in tasks.values())
+            torch = "  │ " + "▏▂▄▆█"[min(4, round(4 * done / max(1, len(tasks))))] + "♨"
+            if not reduce and monotonic() - self.last_signal >= 30 and not self.decision_request:
+                torch += ("  ~", "  ˚~", "  ~°")[int(monotonic()) % 3] + " quiet 30s+"
+        activity = f" {spinner}  {action}…   {role}{torch}   ·   /stop pause" if role else ""
+        self.update_chrome(state, role, reduce)
         title = self.session_title()
         display_state = (
             status,
@@ -401,6 +477,228 @@ class Terminal(App):
         status_line = self.query_one("#activity", Static)
         status_line.display = bool(activity)
         status_line.update(activity)
+
+    def reduced_motion(self):
+        return bool(getattr(getattr(self.control, "cfg", None), "reduced_motion", False))
+
+    def update_chrome(self, state, role, reduced):
+        now = monotonic()
+        step = int(now * 6)
+        frame = (0 if reduced else step, reduced, self.size)
+        if self.fx_frame == frame and self.fx_state is state and self.last_role == role:
+            return
+        fresh = self.fx_state is not state
+        self.fx_state, self.fx_frame = state, frame
+        pid = state.get("id")
+        if pid != self.fx_pid:
+            self.fx_pid = pid
+            self.touched.clear()
+            self.repairs.clear()
+            self.turns, self.turns_key = [], None
+            self.query_one(RewindBar).count = 0
+            self.preview_turn(0)
+            self.budget_warned = False
+            self.last_usage_key = None
+            self.cached_call = None
+            self.last_fx_phase = ""
+            fresh = True
+        if role != self.last_role:
+            self.last_signal = now
+            if role and not reduced:
+                team = self.query_one("#team", Static)
+                team.styles.opacity = 0.60
+                team.styles.offset = (2, 0)
+                team.styles.animate("opacity", 1.0, duration=0.28)
+                self.set_timer(.09, lambda: setattr(team.styles, "offset", (1, 0)))
+                self.set_timer(.18, lambda: setattr(team.styles, "offset", (0, 0)))
+            self.last_role = role
+        self.render_startup(now, reduced)
+        mission = bool(pid and state.get("category") != "conversation")
+        bar = self.query_one(RewindBar)
+        bar.display = mission and self.size.width >= 42
+        if fresh and mission and not bar.dragging:
+            bar.count = max(len(self.turns), sum(t["state"] == "complete" for t in state["tasks"].values()))
+            bar.refresh()
+        phase = state.get("phase")
+        won = mission and phase == "complete" and not pending(state) and not state.get("journal")
+        if won and self.last_fx_phase and self.last_fx_phase != "complete" and self.celebrated != pid:
+            self.celebrated = pid
+            self.victory_at = now
+            self.write(fx.victory(state), "VICTORY")
+        if mission:
+            self.last_fx_phase = phase if won or phase != "complete" else "review"
+        brand = self.query_one("#brandname", Static)
+        brand.styles.color = "#ffc176" if won else "#f4f4f5"
+        if fresh:
+            brand.update("⛨ ARES AGENT" if won else "ARES AGENT")
+        sparks = self.query_one("#embers", Static)
+        sparks.display = not reduced and self.size.height >= 28
+        if sparks.display:
+            sparks.update(fx.embers(self.size.width, step, victory=won and now - self.victory_at < 1.8))
+        heartbeat = self.query_one("#heartbeat", Static)
+        pulse = now - self.last_pulse
+        frame = min(3, int(pulse * 7)) if pulse < 0.7 and not reduced else 0
+        heartbeat.update(Text(("───", "─╱╲─", "╱╲──", "──╱╲")[frame], style="#75cbc3" if frame else fx.STEEL))
+        self.render_mission_graphics(state, mission, fresh, now, reduced)
+        saver_ready = (
+            not reduced and now - self.last_input >= 300 and not role and not self.decision_request
+            and len(self.screen_stack) == 1 and not getattr(self.control, "pending", None)
+            and not any(task and not task.done() for task in (
+                getattr(self.control, "side", None), getattr(self.control, "tool_run", None)
+            )) and not self.query_one(PromptEditor).text
+        )
+        if saver_ready and getattr(self.control, "store", None):
+            names = [title for _, title, _ in self.control.store.development_history(
+                self.control.workspace_base, include_nested=True
+            )[:12]]
+            if names:
+                self.push_screen(Constellation(names), lambda _: self.note_input())
+            self.note_input()
+
+    def render_startup(self, now, reduced):
+        forge = self.query_one("#forge", Static)
+        emblem = self.query_one(Emblem)
+        elapsed = now - self.started
+        forge.display = self.intro and not reduced and elapsed < 1.55 and self.size.height >= 24
+        if forge.display:
+            forge.update(fx.forge(elapsed))
+        glitch = int(elapsed * 10) if forge.display and elapsed < 0.55 else -1
+        if glitch != emblem.glitch:
+            emblem.glitch = glitch
+            emblem.refresh()
+
+    def render_mission_graphics(self, state, mission, fresh, now, reduced):
+        radar = self.query_one("#radar", Static)
+        waterfall = self.query_one("#waterfall", Static)
+        radar.display = mission and self.size.width >= 105 and self.size.height >= 26
+        waterfall.display = radar.display and bool(state.get("usage"))
+        if radar.display:
+            recent = {name for name, stamp in self.touched.items() if now - stamp <= 15}
+            paths = list(dict.fromkeys([*reversed(self.touched), *state["changes"], *(
+                name for task in state["tasks"].values() for name in task.get("paths", ())
+            )]))
+            paths.sort(key=lambda name: (-self.repairs[name], name not in recent))
+            radar.update(fx.radar(paths, recent, self.repairs, 0 if reduced else now % 3 * 2.094,
+                                  not reduced and int(now * 4) % 2 == 0))
+        if fresh and waterfall.display:
+            waterfall.update(fx.waterfall(state["usage"]))
+        if fresh and state.get("usage"):
+            call = state["usage"][-1]
+            if call.get("reported") and call.get("id") != self.last_usage_key:
+                key = (call.get("model"), call.get("cached", 0))
+                if self.cached_call and self.cached_call[0] == key[0] and self.cached_call[1] and not key[1]:
+                    self.notify("The latest call reported zero cached input", title="Cache", timeout=4)
+                self.cached_call, self.last_usage_key = key, call.get("id")
+        arc = self.query_one("#budget-arc", Static)
+        if fresh:
+            remaining, label = fx.budget_arc(state)
+            arc.display = remaining is not None
+            arc.update(label)
+            if remaining is not None and remaining <= .15 and not self.budget_warned:
+                self.notify(f"{remaining:.0%} of the configured allowance remains", title="Budget", severity="warning")
+                self.budget_warned = True
+            elif remaining is None or remaining > .20:
+                self.budget_warned = False
+        sweep = self.query_one("#diff-sweep", Static)
+        sweep.display = False
+        if self.diff_animation and not reduced:
+            started, lines = self.diff_animation
+            progress = (now - started) / .62
+            if progress < 1:
+                rich = Text()
+                for line in lines:
+                    rich.append(line[:max(1, round(len(line) * progress))] + "\n",
+                                style="#ff6578" if line.startswith("-") else "#69ed9a")
+                sweep.update(rich)
+                sweep.display = True
+            else:
+                self.diff_animation = None
+
+    def mission_event(self, event):
+        self.last_signal = monotonic()
+        if event.kind == Kind.TOOL:
+            self.last_pulse = self.last_signal
+        elif event.kind == Kind.DONE:
+            self.turns_key = None
+        elif event.kind == Kind.CHECK_FAILED:
+            state = self.control.state or {}
+            role = state.get("tasks", {}).get(event.role, {})
+            affected = role.get("paths") or [name for name in state.get("changes", ()) if name in event.text]
+            self.repairs.update(affected)
+            self.damage()
+        if event.kind == Kind.ESCALATE and "cache" in event.text.casefold():
+            self.notify(event.text, title="Cache", timeout=4)
+
+    def damage(self, fatal=False):
+        self.notify("Mission blocked" if fatal else "A check found an issue", title="Mission",
+                    severity="error" if fatal else "warning", timeout=4)
+        if self.reduced_motion():
+            return
+        strip = self.query_one("#mission-strip")
+        strip.styles.border_bottom = ("solid", "#ff5267")
+        self.set_timer(.45, lambda: setattr(strip.styles, "border_bottom", ("solid", "#383840")))
+        if fatal:
+            feed = self.query_one("#feed")
+            feed.styles.offset = (1, 0)
+            self.set_timer(.09, lambda: setattr(feed.styles, "offset", (-1, 0)))
+            self.set_timer(.18, lambda: setattr(feed.styles, "offset", (0, 0)))
+
+    def note_input(self):
+        self.last_input = monotonic()
+
+    async def on_event(self, event):
+        if isinstance(event, (events.Key, events.MouseDown, events.Paste)):
+            self.note_input()
+        await super().on_event(event)
+
+    def load_turns(self):
+        store = getattr(self.control, "store", None)
+        pid = getattr(self.control, "pid", None)
+        if not store or not pid:
+            return
+        state = self.control.state or EMPTY_STATE
+        key = (pid, sum(t["state"] == "complete" for t in state.get("tasks", {}).values()))
+        if self.turns_key != key:
+            self.turns = store.terminal_turns(pid)
+            self.turns_key = key
+        self.query_one(RewindBar).count = len(self.turns)
+
+    def preview_turn(self, index):
+        bar = self.query_one(RewindBar)
+        preview = self.query_one("#turn-preview", Static)
+        index = max(0, index)
+        if index >= len(self.turns):
+            bar.position = None
+            preview.display = False
+        else:
+            role, body = self.turns[index]
+            bar.position = index
+            preview.update(Text.assemble((f"{role}  ·  turn {index + 1}/{len(self.turns)}\n", "bold #ffc176"), body))
+            preview.display = True
+        bar.refresh()
+
+    def action_rewind(self):
+        if len(self.screen_stack) != 1:
+            return
+        self.load_turns()
+        bar = self.query_one(RewindBar)
+        if not bar.display or not self.turns:
+            self.notify("No completed agent turns yet")
+            return
+        bar.focus()
+        self.preview_turn(bar.count - 1)
+
+    async def capture_png(self, directory, filename=""):
+        from .terminal_capture import save_png
+
+        name = filename or f"ares-{uuid4().hex[:8]}.png"
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,75}\.png", name, re.I):
+            raise ValueError("Use a simple filename ending in .png")
+        rows = tuple(tuple(strip) for strip in self.screen._compositor.render_strips())
+        try:
+            return await asyncio.to_thread(save_png, directory / name, self.size, rows)
+        except FileExistsError:
+            raise ValueError("A screenshot with that name already exists. Choose another name.") from None
 
     def session_title(self):
         state = getattr(self.control, "state", None)
@@ -629,6 +927,7 @@ class Terminal(App):
             self.settle_decision()
             return
         self.query_one("#models-menu").display = False
+        self.preview_turn(len(self.turns))
         self.hide_suggestions()
         self.query_one(PromptEditor).focus()
 
@@ -644,6 +943,7 @@ class Terminal(App):
             self.query_one("#models-options").focus()
             event.prevent_default()
             event.stop()
+
         if self.query_one("#decision-answer").has_focus:
             self.query_one("#decision-options").focus()
             event.prevent_default()
@@ -652,6 +952,7 @@ class Terminal(App):
     def action_commands(self):
         editor = self.query_one(PromptEditor)
         editor.load_text("/")
+        editor.move_cursor(editor.document.end)
         editor.focus()
 
     def strategy(self, mode):
@@ -712,20 +1013,88 @@ class Terminal(App):
 
     @on(TextArea.Changed, "#prompt")
     def changed(self, event):
+        self.note_input()
         value = event.text_area.text
         pasted = sum(value.count(label) for label in event.text_area.pastes)
         hint = self.query_one("#paste-hint", Static)
         hint.display = bool(pasted)
         hint.update(f" {pasted} folded paste{'s' if pasted != 1 else ''} · Ctrl+E expand")
-        self.options = (
-            suggest(value) if value.startswith("/") and " " not in value and len(value) < 40 else []
-        )
+        if value:
+            self.intro = False
+        self.refresh_suggestions()
+
+    def refresh_suggestions(self):
+        editor = self.query_one(PromptEditor)
+        row, column = editor.cursor_location
+        line = editor.document.get_line(row)
+        before = line[:column]
+        options = []
+        file_part = re.search(r'(?<![\w@])@("[^"\n]*|[\w./-]*)$', before)
+        if file_part and getattr(self.control, "root", None):
+            root = self.control.root
+            cached_root, refreshed, names = self.file_cache
+            if root != cached_root or monotonic() - refreshed > 15:
+                if not self.file_refresh or self.file_refresh.done():
+                    self.file_refresh = asyncio.create_task(self.load_completion_files(root))
+                if root != cached_root:
+                    names = []
+            query = file_part[1].strip('"')
+            end = column + len(re.match(r"[\w./-]*", line[column:])[0])
+            if file_part[1].startswith('"') and '"' in line[column:]:
+                end = column + line[column:].index('"') + 1
+            best = sorted((name for name in names if fuzzy(query, name)),
+                          key=lambda name: -fuzzy(query, name))[:8]
+            for name in best:
+                token = name if re.fullmatch(r"[\w./-]+\.[\w-]+", name) else json.dumps(name, ensure_ascii=False)
+                if Path(name).suffix.lower() in IMAGE_SUFFIXES:
+                    try:
+                        path_for(root, name, image=True)
+                    except (OSError, ValueError):
+                        continue
+                    options.append((f"@{token}", f"{name}  ·  image reference", row, file_part.start(), end))
+                    continue
+                if name not in self.file_cost:
+                    try:
+                        self.file_cost[name] = estimate_tokens(path_for(root, name).stat().st_size)
+                    except (OSError, ValueError):
+                        continue
+                options.append((f"@{token}", f"{name}  ·  +{self.file_cost[name]:,} tok est", row, file_part.start(), end))
+        elif row == 0 and before.startswith("/") and len(before) < 180:
+            if not any(char.isspace() for char in before):
+                end = column + len(re.match(r"\S*", line[column:])[0])
+                options = [(c.name, f"{c.name:12} {c.description}", row, 0, end) for c in suggest(before)]
+            else:
+                fragment = re.search(r"\S*$", before)
+                command, *completed = before[:fragment.start()].split()
+                cfg = getattr(self.control, "cfg", None)
+                models = tuple(m.ref for m in cfg.selectable_models()) if cfg else ()
+                candidates = arguments(command, completed, models=models, plugins=PLUGINS, apps=APPS)
+                end = column + len(re.match(r"\S*", line[column:])[0])
+                options = [
+                    (item, item, row, fragment.start(), end)
+                    for item in sorted(candidates, key=lambda item: -fuzzy(fragment[0], item))
+                    if fuzzy(fragment[0], item)
+                ][:8]
+        if options == self.options:
+            return
+        self.options = options
         widget = self.query_one("#choices", OptionList)
         widget.clear_options()
-        widget.add_options([f"{c.name:12} {c.description}" for c in self.options])
+        widget.add_options([item[1] for item in options])
         widget.display = bool(self.options)
         if self.options:
             widget.highlighted = 0
+
+    async def load_completion_files(self, root):
+        names = await asyncio.to_thread(inventory, root, images=True)
+        self.file_cache = (root, monotonic(), names)
+        self.file_cost.clear()
+        if self.is_running and self.is_mounted:
+            self.refresh_suggestions()
+            editor = self.query_one(PromptEditor)
+            if self.options and editor.has_focus and self.pending_tab == (editor.text, editor.cursor_location):
+                self.accept_suggestion()
+        self.pending_tab = None
 
     def move_suggestion(self, delta):
         if not self.options:
@@ -735,11 +1104,17 @@ class Terminal(App):
         return True
 
     def accept_suggestion(self):
+        self.refresh_suggestions()
         if not self.options:
+            if self.file_refresh and not self.file_refresh.done():
+                editor = self.query_one(PromptEditor)
+                self.pending_tab = (editor.text, editor.cursor_location)
+                return True
             return False
-        self.query_one(PromptEditor).load_text(
-            self.options[self.query_one("#choices", OptionList).highlighted or 0].name + " "
-        )
+        value, _, row, start, end = self.options[self.query_one("#choices", OptionList).highlighted or 0]
+        editor = self.query_one(PromptEditor)
+        result = editor.replace(value + " ", (row, start), (row, end), maintain_selection_offset=False)
+        editor.move_cursor(result.end_location)
         return True
 
     @on(OptionList.OptionSelected, "#choices")
@@ -751,6 +1126,7 @@ class Terminal(App):
         self.query_one("#choices").display = False
 
     def action_skip_intro(self):
+        self.intro = False
         self.query_one(PromptEditor).focus()
 
     def cycle_history(self, delta):
@@ -773,6 +1149,7 @@ class Terminal(App):
         editor.pastes.clear()
         self.sent = (self.sent + [clean(value)])[-50:]
         self.pos = len(self.sent)
+        self.last_pulse = monotonic() if value.startswith(("/tool ", "/apps ")) else self.last_pulse
         try:
             await self.control.submit(value)
             await self.sync_proposal()
@@ -780,4 +1157,6 @@ class Terminal(App):
             self.write(clean(str(exc)), "ATTENTION")
 
     async def on_unmount(self):
+        if self.file_refresh and not self.file_refresh.done():
+            self.file_refresh.cancel()
         await self.control.close()

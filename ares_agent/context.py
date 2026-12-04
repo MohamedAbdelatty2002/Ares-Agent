@@ -6,6 +6,7 @@ import os
 import re
 import subprocess
 from collections import Counter, OrderedDict
+from io import BytesIO
 from math import log
 from pathlib import Path
 from threading import Lock
@@ -24,6 +25,7 @@ from .efficiency import (
 )
 from .efficiency import words as search_words
 from .security import (
+    IMAGE_SUFFIXES,
     SKIP,
     WorkspaceIssue,
     digest,
@@ -35,11 +37,36 @@ from .security import (
 )
 
 
-def inventory(root, *, requested=()):
+def visual_reference(root, name, *, thumbnail=False):
+    from PIL import Image, ImageOps, UnidentifiedImageError
+
+    try:
+        path = path_for(root, name, image=True)
+        with Image.open(path, formats=["PNG", "JPEG", "WEBP", "GIF"]) as source:
+            if source.width * source.height > 25_000_000:
+                raise WorkspaceIssue(name, "Reference image exceeds 25 megapixels")
+            image = ImageOps.exif_transpose(source).convert("RGB")
+            if thumbnail:
+                image.thumbnail((1024, 1024))
+                with BytesIO() as out:
+                    image.save(out, "JPEG", quality=82)
+                    return out.getvalue()
+            width, height = image.size
+            image.thumbnail((64, 64))
+            reduced = image.quantize(colors=5)
+            palette = reduced.getpalette()
+            colors = ["#%02x%02x%02x" % tuple(palette[i * 3:i * 3 + 3])
+                      for _, i in sorted(reduced.getcolors(), reverse=True)]
+            return {"path": name, "width": width, "height": height, "palette": colors}
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        raise WorkspaceIssue(name, "Reference image is missing or cannot be decoded") from None
+
+
+def inventory(root, *, requested=(), images=False):
     def eligible(path):
         name = path.as_posix()
         return (
-            supported_name(path)
+            (supported_name(path) or images and path.suffix.lower() in IMAGE_SUFFIXES)
             and path.name.lower() not in SKIP
             and not sensitive_filename(name)
             and (name in requested or not generated_worklog(root, name))
@@ -291,7 +318,7 @@ class ContextBroker:
         if memory := state.get("project_memory"):
             if json_size(fixed) + json_size({"project_memory": memory}) + 1 <= limit:
                 fixed["project_memory"] = memory
-        for key in ("failure_notes", "approved_blocks"):
+        for key in ("implementation_contract", "failure_notes", "approved_blocks"):
             if state.get(key) and json_size(fixed) + json_size({key: state[key]}) + 1 <= limit:
                 fixed[key] = state[key]
         hashes = {}
@@ -309,7 +336,16 @@ class ContextBroker:
             )
             return compact_json(fixed), hashes
         words = search_words(query)
-        references = list(dict.fromkeys(re.findall(r"(?<![\w@])@([\w./-]+\.[\w-]+)", prompt)))
+        references = []
+        for match in re.finditer(r'(?<![\w@])@("(?:[^"\\\n]|\\.)+"|[\w./-]+\.[\w-]+)', prompt):
+            value = match[1]
+            try:
+                name = json.loads(value) if value.startswith('"') else value
+            except ValueError:
+                continue
+            if name not in references:
+                references.append(name)
+        references = list(dict.fromkeys(name.replace("\\", "/").removeprefix("./") for name in references))
         explicit = [name for name in references if name not in state["changes"]]
         orienting = bool(fixed.get("resume_worklog")) and not (references or ask)
         requested = {*explicit, *(re.sub(r"#L\d+-L\d+$", "", name) for name in ask)}
@@ -319,16 +355,34 @@ class ContextBroker:
         # A user may point to a new file to create. Keep its original reference,
         # report its absence, and only read existing, inventoried source.
         missing = []
+
+        def unavailable(issue):
+            item = str(issue)
+            issues = fixed.get("unavailable_sources", [])
+            if item not in issues and json_size(fixed) + json_size(item) + 32 <= limit:
+                fixed.setdefault("unavailable_sources", []).append(item)
+
+        def identify(name, *, user_reference=False):
+            try:
+                if user_reference and Path(name).suffix.lower() in IMAGE_SUFFIXES:
+                    images = fixed.get("visual_references", [])
+                    if len(images) >= 3:
+                        raise WorkspaceIssue(name, "Only the first three valid images are attached")
+                    description = visual_reference(root, name)
+                    if json_size(fixed) + json_size(description) + 32 <= limit:
+                        fixed.setdefault("visual_references", []).append(description)
+                    return
+                if path_for(root, name).exists():
+                    if user_reference or state.get("access_mode") == "full":
+                        return True
+                    raise WorkspaceIssue(name, "Requested source is outside the source inventory")
+                missing.append(name)
+            except (WorkspaceIssue, OSError) as exc:
+                unavailable(exc if isinstance(exc, WorkspaceIssue) else f"{name}: source unavailable")
+            return False
+
         for name in explicit.copy():
-            if name not in files:
-                try:
-                    if path_for(root, name).exists():
-                        raise WorkspaceIssue(
-                            name, "Requested source is outside the source inventory"
-                        )
-                    missing.append(name)
-                except WorkspaceIssue as exc:
-                    fixed.setdefault("unavailable_sources", []).append(str(exc))
+            if name not in files and not identify(name, user_reference=True):
                 explicit.remove(name)
         reviewing = role == "REVIEWER" or role.startswith(("REPAIR", "CHECK-"))
         diffs = {
@@ -347,7 +401,10 @@ class ContextBroker:
                 if body is None:
                     staged[name] = {"deleted": True}
                 else:
-                    staged[name] = requested_page(name, body, match)
+                    try:
+                        staged[name] = requested_page(name, body, match)
+                    except WorkspaceIssue as exc:
+                        unavailable(exc)
                 continue
             if (
                 path == "handoff:ARCHITECT"
@@ -355,22 +412,29 @@ class ContextBroker:
             ):
                 pages[name] = requested_page(name, state["tasks"]["ARCHITECT"]["output"], match)
                 continue
-            if match and path in files:
-                body, _ = read_text(root, path)
-                pages[name] = requested_page(name, body, match)
+            if match and (path in files or path in explicit or identify(path)):
+                try:
+                    body, _ = read_text(root, path)
+                    pages[name] = requested_page(name, body, match)
+                except (OSError, WorkspaceIssue) as exc:
+                    unavailable(exc if isinstance(exc, WorkspaceIssue) else f"{path}: source unavailable")
                 continue
             if name in requested_diffs:
                 continue
             if name in files:
                 explicit.append(name)
-            else:
-                if path_for(root, name).exists():
-                    raise WorkspaceIssue(name, "Requested source is outside the source inventory")
-                missing.append(name)
+            elif path not in references:
+                prefix = path.rstrip("/") + "/"
+                children = [file for file in files if file.startswith(prefix)][:24]
+                if children and json_size(fixed) + json_size({path: children}) + 32 <= limit:
+                    fixed.setdefault("source_directories", {})[path] = children
+                    continue
+                if not match and identify(path):
+                    explicit.append(path)
         if missing:
-            fixed["missing_sources"] = missing
-            if json_size(fixed) > limit:
-                raise ValueError("Requested source paths exceed the selected context limit")
+            for name in dict.fromkeys(missing):
+                if json_size(fixed) + json_size(name) + 24 <= limit:
+                    fixed.setdefault("missing_sources", []).append(name)
         sources = []
         seen = set()
         if explicit:
@@ -609,7 +673,7 @@ class ContextBroker:
                 if required:
                     raise ValueError("Requested sources exceed the selected context limit")
                 continue
-            chars = min(15000 if required else 3600, budget - 2)
+            chars = budget - 2 if required else min(3600, budget - 2)
             key = (name, h, tuple(sorted(words)), chars)
             with self.cache_lock:
                 if key not in self.cache:

@@ -1,11 +1,11 @@
-"""Install and run declarative Ares plugins from the first-party catalog."""
+"""Install and run declarative plugins from the Ares catalog."""
 
 from __future__ import annotations
 
 import asyncio
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from importlib.resources import files
 
@@ -18,6 +18,8 @@ CREATE TABLE IF NOT EXISTS prompt_plugins(
 );
 """
 PACK_LIMIT = 16_000
+UPSTREAM_FILE_LIMIT = 48_000
+UPSTREAM_BUNDLE_LIMIT = 256_000
 ROLES = {"ARCHITECT", "SPECIALIST", "BUILDER", "REPAIR", "REVIEWER", "ASSISTANT"}
 
 
@@ -29,6 +31,7 @@ class CatalogEntry:
     description: str
     revision: str = ""
     checksum: str = ""
+    upstream: str = ""
 
     @property
     def filename(self):
@@ -36,6 +39,8 @@ class CatalogEntry:
 
     @property
     def source(self):
+        if self.upstream:
+            return f"https://github.com/pbakaus/impeccable/tree/{self.upstream}/skill"
         path = f"ares_agent/plugin_packs/{self.filename}"
         if self.revision:
             return f"https://raw.githubusercontent.com/Trevohack/Ares-Agent/{self.revision}/{path}"
@@ -45,7 +50,25 @@ class CatalogEntry:
 DESIGN = CatalogEntry(
     "design-studio", "Design Studio", 2, "Frontend art direction, responsive UI and HTML checks"
 )
-CATALOG = {DESIGN.name: DESIGN}
+IMPECCABLE = CatalogEntry(
+    "impeccable", "Impeccable", 1, "Upstream art direction and frontend craft checks",
+    upstream="1eda166070263196764cdbe838a2ad66c1522179",
+)
+CATALOG = {entry.name: entry for entry in (DESIGN, IMPECCABLE)}
+IMPECCABLE_FILES = {
+    "LICENSE": "02bb8c3b4e70190e3986c0404ad2fd8d639b4f534252d82379cc1b502b6d1812",
+    "NOTICE.md": "01bf53e5d24d64e19e9e1c33b24c37cef0d314323df7bf678c6ba22d4528a115",
+    "skill/SKILL.src.md": "a8ef29829f72ced39b51a9fe145c7341360a94b14367949059c98681ad749f15",
+    "skill/reference/craft-floor.md": "1f7cbb5f8efc05ad84bf6df1fcc0821b367a946fc3b153808993301fa5dfe0f1",
+    "skill/reference/new-work.md": "b943211c1953325a1462957b474e47b53da6f068da950349d32f9f9e6735c236",
+}
+BUILD_RULES = ("skill-color-verify-contrast", "skill-layout-spacing-rhythm", "skill-typo-floor")
+IMPECCABLE_RULES = {
+    "ARCHITECT": ("skill-brief-wins", "brand-register-core", "product-register-core"),
+    "BUILDER": (*BUILD_RULES, "skill-commit-every-atom"),
+    "REPAIR": ("skill-brief-wins", "skill-floor-shipping"),
+    "REVIEWER": ("skill-floor-shipping", "skill-floor-brief-coverage", *BUILD_RULES),
+}
 
 
 def _terms(text, values):
@@ -66,6 +89,7 @@ class PluginPack:
     role_notes: dict[str, str]
     variants: tuple[tuple[tuple[str, ...], str], ...]
     checks: tuple[str, ...]
+    upstream_notes: dict[str, str] = field(default_factory=dict)
 
     def matches(self, category, brief):
         return (
@@ -87,6 +111,8 @@ class PluginPack:
                 if _terms(brief, triggers):
                     note += " " + addition
                     break
+        if excerpt := self.upstream_notes.get(role):
+            note += " " + excerpt
         return f" {self.entry.title} (guidance within user scope): {note}"
 
     def owns(self, path):
@@ -239,23 +265,75 @@ async def _download(entry, client):
         r"[0-9a-f]{64}", entry.checksum
     ):
         raise ValueError("Remote plugin catalog entries require a revision and checksum")
+    return await _verified_source(client, entry.source, entry.checksum)
+
+
+async def _verified_source(client, url, checksum, *, limit=PACK_LIMIT):
     data = bytearray()
     try:
-        async with asyncio.timeout(25), client.stream("GET", entry.source) as response:
+        async with asyncio.timeout(25), client.stream("GET", url) as response:
             response.raise_for_status()
             async for chunk in response.aiter_bytes():
-                if len(data) + len(chunk) > PACK_LIMIT:
+                if len(data) + len(chunk) > limit:
                     raise ValueError("Plugin pack exceeds the size limit")
                 data.extend(chunk)
     except (httpx.HTTPError, TimeoutError) as exc:
         raise ValueError(f"Ares plugin download failed ({type(exc).__name__}).") from None
-    if sha256(data).hexdigest() != entry.checksum:
+    if sha256(data).hexdigest() != checksum:
         raise ValueError("Ares plugin checksum did not match")
     return bytes(data)
 
 
+async def _impeccable_bundle(entry, raw, client):
+    base = f"https://raw.githubusercontent.com/pbakaus/impeccable/{entry.upstream}"
+    documents = await asyncio.gather(*(
+        _verified_source(client, f"{base}/{path}", checksum, limit=UPSTREAM_FILE_LIMIT)
+        for path, checksum in IMPECCABLE_FILES.items()
+    ), return_exceptions=True)
+    for doc in documents:
+        if isinstance(doc, BaseException):
+            raise doc
+    return json.dumps({
+        "pack": json.loads(raw),
+        "documents": {path: doc.decode("utf-8") for path, doc in zip(IMPECCABLE_FILES, documents)},
+    }, ensure_ascii=False).encode()
+
+
+def _load(entry, raw):
+    if not entry.upstream:
+        return decode(entry, raw)
+    if len(raw) > UPSTREAM_BUNDLE_LIMIT:
+        raise ValueError("Impeccable source bundle exceeds the size limit")
+    bundle = json.loads(raw)
+    docs = bundle["documents"]
+    if docs.keys() != IMPECCABLE_FILES.keys() or any(
+        sha256(docs[p].encode()).hexdigest() != checksum for p, checksum in IMPECCABLE_FILES.items()
+    ):
+        raise ValueError("Impeccable source bundle failed verification")
+    rule_text = {}
+    for path, body in docs.items():
+        if not path.startswith("skill/"):
+            continue
+        for line in body.splitlines():
+            if rules := re.findall(r"<!-- rule:([\w-]+) -->", line):
+                excerpt = line.split("<!--", 1)[0].strip().removeprefix("- ")
+                rule_text.update((rule, excerpt) for rule in rules)
+    return replace(
+        decode(entry, json.dumps(bundle["pack"], ensure_ascii=False).encode()),
+        upstream_notes={role: " ".join(rule_text[rule] for rule in rules)
+                        for role, rules in IMPECCABLE_RULES.items()},
+    )
+
+
 async def install(store, entry, client=None):
-    if entry.revision:
+    if entry.upstream:
+        native = await asyncio.to_thread(_bundled, entry)
+        if client is None:
+            async with httpx.AsyncClient(follow_redirects=False, timeout=12, trust_env=False) as http:
+                raw = await _impeccable_bundle(entry, native, http)
+        else:
+            raw = await _impeccable_bundle(entry, native, client)
+    elif entry.revision:
         if client is None:
             async with httpx.AsyncClient(
                 follow_redirects=False, timeout=12, trust_env=False
@@ -265,7 +343,7 @@ async def install(store, entry, client=None):
             raw = await _download(entry, client)
     else:
         raw = await asyncio.to_thread(_bundled, entry)
-    decode(entry, raw)
+    _load(entry, raw)
 
     def save():
         with store.connect() as db:
@@ -289,7 +367,9 @@ def active_for(store, category, brief):
         entry = CATALOG.get(name)
         if entry is None or entry.version != version:
             continue
-        pack = decode(entry, source.encode("utf-8"))
+        pack = _load(entry, source.encode("utf-8"))
         if pack.matches(category, brief):
             active.append(pack)
+    if any(pack.entry == IMPECCABLE for pack in active):
+        return tuple(pack for pack in active if pack.entry != DESIGN)
     return tuple(active)
