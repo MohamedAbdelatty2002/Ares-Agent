@@ -1,17 +1,35 @@
 
-<p align="center"> 
-  <img src="./assets/ares.png" width="960" alt="Ares Agent banner">
-</p>
-    
+<h1 align="center">ARES AGENT</h1>
 <br></br> 
-<h1 align="center">ARES AGENT</h1> 
-<p align="center">A terminal coding agent · v0.10.1</p>
+
+<p align="center">   <img src="./assets/ares.png" width="960" alt="Ares Agent banner"> </p>
+<br></br> 
+
+<p align="center">   <strong>A project-first, multi-model coding agent for your terminal.</strong> </p>
+
 <p align="center">
-  <a href="#install">Install</a> ·
-  <a href="#connect-your-models">Models</a> ·
-  <a href="#commands">Commands</a> ·
-  <a href="#terminal-preview">Preview</a>
+  Coordinate specialist agents, route tasks across model providers, maintain project context, and review code changes through one terminal-based workflow.
 </p>
+
+<p align="center">   v0.10.1 · MIT License </p>
+
+<p align="center">   <a href="#install">Install</a> ·   <a href="#why-ares">Features</a> ·   <a href="#connect-your-models">Models</a> ·   <a href="#commands">Commands</a> ·   <a href="#terminal-preview">Preview</a> </p>
+
+## Why Ares?
+
+Ares is designed around the development project rather than isolated prompts. It brings model selection, specialist roles, project memory, and change review together in one terminal interface.
+
+- Adaptive model routing: Route tasks across approved model providers, use automatic model selection, or pin a specific model when needed.
+
+- Specialist agents: Coordinate specialized roles for broader development tasks and inspect their assignments and dependencies.
+
+- Persistent project context: Save missions, resume previous sessions, and recover work through checkpoints.
+
+- Reviewable code changes: Inspect staged files and diffs. In the default review mode, overwrites and deletions require approval.
+
+- Flexible model providers: Connect hosted models, Ollama, or custom OpenAI-compatible model servers.
+
+- Developer-focused workflow: Work with skills, connected tools, terminal utilities, and project-specific context.
 
 ## Install
 
@@ -44,7 +62,11 @@ On Linux, install your distribution's Python `venv` package if `python3 -m venv`
 
 ## Connect your models
 
-Run `ares setup` and choose a provider, confirm the endpoint, and enter the number or exact ID of each model you want available. Ares accepts an environment variable, a supported OS keyring, or an unauthenticated local endpoint. Run `ares doctor` to inspect the setup and `ares models` to list registered models.
+Run `ares setup` and choose a provider, confirm the endpoint, and enter the number or exact ID of each model you want available.
+
+Ares accepts an environment variable, a supported OS keyring, or an unauthenticated local endpoint.
+
+Run `ares doctor` to inspect the setup and `ares models` to list registered models.
 
 | Connection | Setup |
 | --- | --- |
@@ -53,15 +75,33 @@ Run `ares setup` and choose a provider, confirm the endpoint, and enter the numb
 | Ollama or a custom model server | Choose `ollama`, `local`, or `custom`. Supply your OpenAI-compatible base URL, exact model ID, and context limit. |
 | Other hosted providers | `ares setup` also lists DeepSeek, OpenRouter, Mistral, xAI, and Groq presets. |
 
-Use `ares config --provider auto` to let new missions route across approved providers. Inside Ares, `/models` opens the model picker. `/model provider/model only` pins one model with local verification. `/model auto` restores adaptive routing. Use `/model ROLE provider/model` when you want to choose the model for one role.
+Use `ares config --provider auto` to let new missions route across approved providers.
+
+Inside Ares:
+
+- `/models` opens the model picker.
+- `/model provider/model only` only pins one model with local verification.
+- `/model auto` restores adaptive routing.
+- `/model ROLE provider/model` selects a model for a specific role.
 
 ## Start a project
+
+Launch Ares with an existing parent workspace directory:
 
 ```bash
 ares --workspace /path/to/workspace
 ```
 
-Choose an existing parent directory with `--workspace`, then use `/project notes-app` to create a project folder there. Type your build request and press Enter. Use **F3** to inspect the changes and **F4** to see the assigned agents. Ares saves checkpoints as it works, and **F2** reopens saved sessions. Verified new files can be written automatically. In the default review mode, overwrites and deletions require approval in the terminal.
+Then:
+
+1. Choose an existing parent directory with `--workspace`
+2. Use `/project notes-app` to create a project folder inside the workspace.
+3. Describe what you want to build and press Enter.
+4. Use **F3** to inspect changes and **F4** to see assigned agents.
+5. Use **F2** to reopen saved sessions.
+6. Inspect staged changes and review modifications before applying them.
+
+**Note:** Ares saves checkpoints as it works. Verified new files can be written automatically, while overwrites and deletions require approval in the default review mode.
 
 ## Skills and connected tools
 
@@ -88,11 +128,18 @@ Choose an existing parent directory with `--workspace`, then use `/project notes
 | `/plugins` · `/apps` | Manage skills and connected tools. |
 | `/help [search]` | Search the complete command list. |
 
-## What makes Ares different
+## Context and usage
 
 [Hermes Agent](https://github.com/NousResearch/hermes-agent) covers general assistant workflows across chat, tools, and automation. Ares focuses on a project workspace. Its local router can send a small task to one efficient model, bring in specialist roles for broader work, and verify staged changes before applying them. Saved project context helps later turns pick up where the work stopped.
 
-Ares answers common status queries and greetings locally. Model calls carry task-specific context, compact repeated tool output, and keep full archived results available with `/recall`. The optional [Caveman-inspired](https://github.com/JuliusBrussee/caveman) reply styles cut prose while preserving code, commands, paths, and diagnostics. `/usage` distinguishes local estimates from token counts reported by providers.
+Ares handles common status queries and greetings locally.
+
+Model calls carry task-specific context, compact repeated tool output, and keep full archived results available through `/recall`.
+
+The optional [Caveman-inspired](https://github.com/JuliusBrussee/caveman) reply styles reduce unnecessary prose while preserving code, commands, paths, and diagnostics.
+
+use `/usage` to distinguish local estimates from token counts reported by providers.
+
 
 ## Terminal preview
 
@@ -106,7 +153,7 @@ Screenshots from Ares 0.10.0 with an offline example workspace.
 <p align="center">
   <a href="./assets/workspace-review.png"><img src="./assets/workspace-review.png" alt="Ares terminal showing staged files, agent roles, and inline approval choices" width="960"></a>
 </p>
-<p align="center"><em>Check the staged files and approve an overwrite inside the terminal.</em></p>
+<p align="center"><em>Inspect staged files and review an overwrite inside the terminal.</em></p>
 
 ## License
 
